@@ -506,8 +506,7 @@ def write_fenced(out_path: str, summary: str, blocks: list) -> None:
         handle.write(f"\n{summary}\n")
         if blocks:
             handle.write(f"\n{begin}\n")
-            for block in blocks:
-                handle.write(block)
+            handle.writelines(blocks)
             handle.write(f"{end}\n\n{DISCUSSION_POSTAMBLE}\n")
 
 
