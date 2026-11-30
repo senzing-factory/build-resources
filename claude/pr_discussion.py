@@ -40,10 +40,11 @@ says nothing about having done it, which leaves a reader unable to tell a
 terse author from a heavily edited one, and unable to tell that the quoted
 evidence is not what was written. Saying so costs one line per entry.
 
-MAX_DISCUSSION_BYTES caps the block. Over budget, whole entries are dropped
-OLDEST-first, because the newest comment is the one that answers the
-current code, and each entry is capped at a quarter of the budget so one
-enormous comment cannot evict the rest of the thread.
+MAX_DISCUSSION_BYTES caps the block. The description is billed first and a
+comment never evicts it; over budget, whole COMMENTS are dropped OLDEST-first,
+because the newest comment is the one that answers the current code. Each entry is
+capped at a quarter of the budget so one enormous comment cannot evict the
+rest of the thread.
 """
 
 import os
@@ -350,6 +351,9 @@ def _timestamp(value) -> str:
     return "unknown"
 
 
+DESCRIPTION = "pull request description"
+
+
 def _entry(kind: str, record: dict, body: str) -> dict:
     """One thread entry, with its body sanitised and the removals counted.
 
@@ -383,9 +387,7 @@ def discussion_entries(pull: dict, issues: list, reviews: list) -> list:
     if isinstance(pull, dict) and pull.get("number") is not None:
         title = str(pull.get("title") or "")
         body = str(pull.get("body") or "")
-        entries.append(
-            _entry("pull request description", pull, f"Title: {title}\n\n{body}")
-        )
+        entries.append(_entry(DESCRIPTION, pull, f"Title: {title}\n\n{body}"))
     for record in issues:
         entries.append(_entry("issue comment", record, str(record.get("body") or "")))
     for record in reviews:
@@ -400,7 +402,12 @@ def discussion_entries(pull: dict, issues: list, reviews: list) -> list:
     # instead: an entry whose own timestamp is unparseable is the one with
     # the weakest claim on the space.
     return sorted(
-        entries, key=lambda e: ("" if e["at"] == "unknown" else e["at"], e["id"])
+        entries,
+        key=lambda e: (
+            e["kind"] != DESCRIPTION,
+            "" if e["at"] == "unknown" else e["at"],
+            e["id"],
+        ),
     )
 
 
@@ -455,7 +462,48 @@ def _keep_from(rendered: list, budget: int) -> int:
     return keep_from
 
 
-def _discussion_summary(shown: int, total: int, dropped: int) -> str:
+def _kept_span(rendered: list, has_description: bool, budget: int) -> tuple:
+    """`(head, start)`: the description kept, and where the kept tail begins.
+
+    The description is billed BEFORE the thread and is never evicted by a
+    comment. The budget is spent newest-first, so it was otherwise the
+    first entry dropped whenever it sorted first -- the one statement of
+    what the change is FOR, lost on the pull requests with most to say.
+
+    `cap` bounds its body to a quarter of the budget and quoting roughly
+    doubles that, so the reservation takes at most about half -- which
+    means a description and a newest comment BOTH at the cap can leave no
+    room for the comment. At the 131,072 floor the default `max_review_bytes`
+    gives, two line-heavy bodies render to about 65,600 bytes each and sum
+    past it. Prose does not reach that.
+
+    A budget too small to hold even the description falls back to dropping
+    from the old end, keeping whatever comments fit, rather than emitting a
+    description that blows the budget.
+    """
+    head = 1 if has_description else 0
+    if head and 0 < budget < len(rendered[0].encode("utf-8")):
+        head = 0
+    if budget <= 0:
+        return head, head
+    reserved = len(rendered[0].encode("utf-8")) if head else 0
+    if budget <= reserved:
+        # 0 reaches _keep_from as "no backstop, keep everything", which would
+        # emit the whole thread against an exhausted budget.
+        return head, len(rendered)
+    return head, head + _keep_from(rendered[head:], budget - reserved)
+
+
+def _verb(shown: int) -> str:
+    """The verb agreeing with how many entries follow, often exactly one.
+
+    Only the verb: in "1 of 4 entries follows" the noun counts the thread,
+    not the block, so the two cannot share a helper.
+    """
+    return "follows" if shown == 1 else "follow"
+
+
+def _discussion_summary(shown: int, total: int, dropped: int, pinned: bool) -> str:
     """The sentence outside the delimiters saying what the model is getting.
 
     "Nothing was retrieved" and "everything was dropped to fit the budget"
@@ -463,6 +511,11 @@ def _discussion_summary(shown: int, total: int, dropped: int) -> str:
     reviewer the thread was EMPTY and therefore answered nothing. That fires
     exactly on the large pull requests whose patches spend the whole budget
     -- the ones with the most discussion -- so the two are now distinct.
+
+    `pinned` says the description was reserved, so the kept set is NOT a
+    contiguous newest suffix and "the N oldest entries were dropped" is
+    false of the block beneath it. It is required rather than defaulted:
+    the wrong value is a sentence that misdescribes what follows.
     """
     if not total:
         return (
@@ -476,18 +529,29 @@ def _discussion_summary(shown: int, total: int, dropped: int) -> str:
             " the thread is NOT available to you. Do not read this as an"
             " empty thread: points may already have been answered in it."
         )
-    if dropped == 1:
+    if not dropped:
+        noun = "entry" if total == 1 else "entries"
+        return f"All {total} {noun} {_verb(total)}, oldest first."
+    if pinned and shown == 1:
+        noun = "comment was" if dropped == 1 else f"{dropped} comments were"
         return (
-            f"{shown} of {total} entries follow, oldest first. The"
-            " oldest entry was dropped to fit the byte budget."
+            f"1 of {total} entries {_verb(1)}: the description, and no"
+            f" comments. The {noun} dropped to fit the byte budget."
         )
-    if dropped:
+    if pinned:
+        oldest = (
+            "oldest comment was" if dropped == 1 else f"{dropped} oldest comments were"
+        )
+        plural = "comment" if shown == 2 else "comments"
         return (
-            f"{shown} of {total} entries follow, oldest first. The"
-            f" {dropped} oldest entries were dropped to fit the byte"
-            " budget."
+            f"{shown} of {total} entries {_verb(shown)}: the description, then the"
+            f" newest {plural}. The {oldest} dropped to fit the byte budget."
         )
-    return f"All {total} entries follow, oldest first."
+    entries = "oldest entry was" if dropped == 1 else f"{dropped} oldest entries were"
+    return (
+        f"{shown} of {total} entries {_verb(shown)}, oldest first. The {entries}"
+        " dropped to fit the byte budget."
+    )
 
 
 def write_fenced(out_path: str, summary: str, blocks: list) -> None:
@@ -515,8 +579,10 @@ def write_discussion(
 ) -> int:
     """Render the PR description and comment thread into `out_path`.
 
-    Over `budget`, whole entries are dropped OLDEST-first: the newest
-    comment is the one that answers the current code.
+    Over `budget`, whole COMMENTS are dropped OLDEST-first and the
+    description is never evicted by one: the newest comment is the one that
+    answers the current code, and the description is the only statement of
+    what the change is for.
     """
     entries = discussion_entries(pull, issues, reviews)
     total = len(entries)
@@ -526,15 +592,20 @@ def write_discussion(
     cap = budget // 4 if budget > 0 else 0
     rendered = [render_entry(e, i + 1, total, cap) for i, e in enumerate(entries)]
 
-    keep_from = _keep_from(rendered, budget)
-    kept = rendered[keep_from:]
-    summary = _discussion_summary(len(kept), total, keep_from)
+    head, start = _kept_span(
+        rendered, bool(entries) and entries[0]["kind"] == DESCRIPTION, budget
+    )
+    kept = rendered[:head] + rendered[start:]
+    dropped = start - head
+    summary = _discussion_summary(len(kept), total, dropped, bool(head))
 
     write_fenced(out_path, summary, kept)
 
-    removed = sum(sum((e.get("removed") or {}).values()) for e in entries[keep_from:])
+    removed = sum(
+        sum((e.get("removed") or {}).values()) for e in entries[:head] + entries[start:]
+    )
     print(f"Discussion entries: {len(kept)}")
-    print(f"Discussion dropped: {keep_from}")
+    print(f"Discussion dropped: {dropped}")
     print(f"Discussion sanitised: {removed}")
     print(f"Discussion bytes: {os.path.getsize(out_path)}")
     return 0
