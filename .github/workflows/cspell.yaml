@@ -13,6 +13,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # cspell-action asks git which files changed; at depth 1 it must
+          # `git fetch --deepen` to answer, and the checkout above strips the
+          # credential, so that fetch is anonymous -- fine on a public repo,
+          # failing on a private one, where the action catches the error,
+          # checks ZERO files and still reports success. Visibility is the
+          # discriminator, not depth: public repos work at the same depth 1.
+          fetch-depth: 0
+      # The failure above was silent for 14 months because the action reports
+      # success after swallowing the git error. This asserts the PRECONDITION
+      # instead of the outcome: a shallow checkout is the thing that forces
+      # the deepen, and it cannot be confused with a run that legitimately had
+      # nothing to check.
+      - name: Refuse a shallow checkout, which silently checks nothing
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" != "false" ]; then
+            echo "::error::Shallow checkout: cspell-action would fetch --deepen" \
+              "without a credential and check zero files while reporting" \
+              "success. Restore fetch-depth: 0 on the checkout above."
+            exit 1
+          fi
       - uses: streetsidesoftware/cspell-action@ce1816e4ce36532956ac6e983737392774b6e169 # v9.2.0
         with:
           config: .vscode/cspell.json
