@@ -95,7 +95,7 @@ check "a crafted login cannot forge a fifth entry header" \
 # The attribution line is what lets a maintainer's rationale retire a
 # finding, so a commenter who can forge one puts words in an OWNER's
 # mouth. Bodies are quoted onto "| " and headers onto "|= ", and
-# _quote_block emits nothing else -- so a body line reading "|= entry"
+# review_io.quote_block emits nothing else -- so a body line reading "|= entry"
 # comes out "| |= entry". Unforgeable by construction, not by sanitizing.
 check "a comment body cannot forge an entry header" \
   '1' "$(grep -c '^| |= entry 9 of 9' "$WORK/d_all.md")"
