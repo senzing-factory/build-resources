@@ -19,9 +19,9 @@ boundary is worth having in its own file.
 THREE INDEPENDENT DEFENCES, because any one of them can have a bug:
 
   1. EVERY AUTHOR LINE IS PREFIXED `| `, and this program's own lines
-     `|= `. `_quote_block` emits `| ` or a bare `|` and nothing else, so no
-     body line can begin `|=` -- which makes the attribution headers
-     unforgeable by construction rather than by sanitising. That matters
+     `|= `. `review_io.quote_block` emits `| ` or a bare `|` and nothing
+     else, so no body line can begin `|=` -- which makes the attribution
+     headers unforgeable by construction rather than by sanitising. That matters
      because the prompt lets a MAINTAINER's stated rationale retire a
      finding, so a commenter who could forge a header could put words in an
      OWNER's mouth.
@@ -40,10 +40,11 @@ says nothing about having done it, which leaves a reader unable to tell a
 terse author from a heavily edited one, and unable to tell that the quoted
 evidence is not what was written. Saying so costs one line per entry.
 
-MAX_DISCUSSION_BYTES caps the block. Over budget, whole entries are dropped
-OLDEST-first, because the newest comment is the one that answers the
-current code, and each entry is capped at a quarter of the budget so one
-enormous comment cannot evict the rest of the thread.
+MAX_DISCUSSION_BYTES caps the block. The description is billed first and a
+comment never evicts it; over budget, whole COMMENTS are dropped OLDEST-first,
+because the newest comment is the one that answers the current code. Each entry is
+capped at a quarter of the budget so one enormous comment cannot evict the
+rest of the thread.
 """
 
 import os
@@ -66,14 +67,9 @@ USAGE = "usage: pr_discussion.py <out_file> <pr_json> <issue_json> <review_json>
 #
 # The prefixing alone was the earlier design. A nonce is what makes the
 # fence sound under a future change to the quoting -- a bug in
-# `_quote_block`, a new entry kind that forgets to call it -- rather than
-# only as long as that one function stays correct.
+# `review_io.quote_block`, a new entry kind that forgets to call it --
+# rather than only as long as that one function stays correct.
 DISCUSSION_FENCE = "===== {} UNTRUSTED PR DISCUSSION {} ====="
-
-# The nonce's shape. Validated rather than trusted, because it arrives
-# through the environment: a caller that set it to prose, or to something
-# containing a newline, would produce a fence the prompt cannot describe.
-NONCE_PATTERN = re.compile(r"\A[0-9a-f]{8,64}\Z")
 
 # GitHub's fixed vocabulary. Anything else is an author-supplied surprise
 # and is reported as UNKNOWN rather than echoed.
@@ -283,40 +279,6 @@ def sanitiser_notice(counts: dict) -> str:
     return "|= sanitised: removed " + ", ".join(parts) + "\n"
 
 
-def run_nonce() -> str:
-    """The fence nonce for this run, from DISCUSSION_NONCE or generated.
-
-    Generated when absent rather than refused, so the program is usable
-    standalone and in its fixtures; the workflow always supplies one, and
-    one it generated per run is the only kind that is unguessable to an
-    author writing a comment before the run starts.
-    """
-    supplied = os.environ.get("DISCUSSION_NONCE", "")
-    if NONCE_PATTERN.match(supplied):
-        return supplied
-    if supplied:
-        print(
-            "DISCUSSION_NONCE must be 8-64 lowercase hex digits; generating"
-            " one instead",
-            file=sys.stderr,
-        )
-    return os.urandom(8).hex()
-
-
-def _quote_block(text: str) -> str:
-    """Prefix every author line with "| ", so no data line can be a delimiter.
-
-    The prefix is exactly "| " (or a bare "|" for an empty line), which is
-    what makes the "|= " channel in render_entry unforgeable: author text
-    can never produce a line whose second character is "=".
-    """
-    flat = text.replace("\r\n", "\n").replace("\r", "\n")
-    out = []
-    for line in flat.split("\n"):
-        out.append(f"| {line}\n" if line else "|\n")
-    return "".join(out)
-
-
 def _login(value) -> str:
     """A GitHub login, reduced to the characters a login can contain."""
     text = "".join(c for c in str(value or "") if c.isalnum() or c in "-_[]")
@@ -348,6 +310,9 @@ def _timestamp(value) -> str:
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", text):
         return text
     return "unknown"
+
+
+DESCRIPTION = "pull request description"
 
 
 def _entry(kind: str, record: dict, body: str) -> dict:
@@ -383,9 +348,7 @@ def discussion_entries(pull: dict, issues: list, reviews: list) -> list:
     if isinstance(pull, dict) and pull.get("number") is not None:
         title = str(pull.get("title") or "")
         body = str(pull.get("body") or "")
-        entries.append(
-            _entry("pull request description", pull, f"Title: {title}\n\n{body}")
-        )
+        entries.append(_entry(DESCRIPTION, pull, f"Title: {title}\n\n{body}"))
     for record in issues:
         entries.append(_entry("issue comment", record, str(record.get("body") or "")))
     for record in reviews:
@@ -400,7 +363,12 @@ def discussion_entries(pull: dict, issues: list, reviews: list) -> list:
     # instead: an entry whose own timestamp is unparseable is the one with
     # the weakest claim on the space.
     return sorted(
-        entries, key=lambda e: ("" if e["at"] == "unknown" else e["at"], e["id"])
+        entries,
+        key=lambda e: (
+            e["kind"] != DESCRIPTION,
+            "" if e["at"] == "unknown" else e["at"],
+            e["id"],
+        ),
     )
 
 
@@ -414,8 +382,8 @@ def render_entry(entry: dict, index: int, total: int, cap: int) -> str:
     words in an OWNER's mouth -- which this prompt lets RETIRE a finding.
 
     Program-written lines therefore go on "|= " and author text on "| ".
-    _quote_block emits "| " or a bare "|" and nothing else, so no body line
-    can begin "|=". Unforgeable by construction rather than by sanitizing.
+    review_io.quote_block emits "| " or a bare "|" and nothing else, so no
+    body line can begin "|=". Unforgeable by construction, not by sanitizing.
     """
     body = entry["body"].strip()
     truncated = False
@@ -433,7 +401,7 @@ def render_entry(entry: dict, index: int, total: int, cap: int) -> str:
     # text it was removed from.
     head += sanitiser_notice(entry.get("removed") or {})
     tail = "|= entry truncated to fit the byte budget\n" if truncated else ""
-    return head + _quote_block(body) + tail + "|\n"
+    return head + review_io.quote_block(body) + tail + "|\n"
 
 
 def _keep_from(rendered: list, budget: int) -> int:
@@ -455,7 +423,48 @@ def _keep_from(rendered: list, budget: int) -> int:
     return keep_from
 
 
-def _discussion_summary(shown: int, total: int, dropped: int) -> str:
+def _kept_span(rendered: list, has_description: bool, budget: int) -> tuple:
+    """`(head, start)`: the description kept, and where the kept tail begins.
+
+    The description is billed BEFORE the thread and is never evicted by a
+    comment. The budget is spent newest-first, so it was otherwise the
+    first entry dropped whenever it sorted first -- the one statement of
+    what the change is FOR, lost on the pull requests with most to say.
+
+    `cap` bounds its body to a quarter of the budget and quoting roughly
+    doubles that, so the reservation takes at most about half -- which
+    means a description and a newest comment BOTH at the cap can leave no
+    room for the comment. At the 131,072 floor the default `max_review_bytes`
+    gives, two line-heavy bodies render to about 65,600 bytes each and sum
+    past it. Prose does not reach that.
+
+    A budget too small to hold even the description falls back to dropping
+    from the old end, keeping whatever comments fit, rather than emitting a
+    description that blows the budget.
+    """
+    head = 1 if has_description else 0
+    if head and 0 < budget < len(rendered[0].encode("utf-8")):
+        head = 0
+    if budget <= 0:
+        return head, head
+    reserved = len(rendered[0].encode("utf-8")) if head else 0
+    if budget <= reserved:
+        # 0 reaches _keep_from as "no backstop, keep everything", which would
+        # emit the whole thread against an exhausted budget.
+        return head, len(rendered)
+    return head, head + _keep_from(rendered[head:], budget - reserved)
+
+
+def _verb(shown: int) -> str:
+    """The verb agreeing with how many entries follow, often exactly one.
+
+    Only the verb: in "1 of 4 entries follows" the noun counts the thread,
+    not the block, so the two cannot share a helper.
+    """
+    return "follows" if shown == 1 else "follow"
+
+
+def _discussion_summary(shown: int, total: int, dropped: int, pinned: bool) -> str:
     """The sentence outside the delimiters saying what the model is getting.
 
     "Nothing was retrieved" and "everything was dropped to fit the budget"
@@ -463,6 +472,11 @@ def _discussion_summary(shown: int, total: int, dropped: int) -> str:
     reviewer the thread was EMPTY and therefore answered nothing. That fires
     exactly on the large pull requests whose patches spend the whole budget
     -- the ones with the most discussion -- so the two are now distinct.
+
+    `pinned` says the description was reserved, so the kept set is NOT a
+    contiguous newest suffix and "the N oldest entries were dropped" is
+    false of the block beneath it. It is required rather than defaulted:
+    the wrong value is a sentence that misdescribes what follows.
     """
     if not total:
         return (
@@ -476,18 +490,29 @@ def _discussion_summary(shown: int, total: int, dropped: int) -> str:
             " the thread is NOT available to you. Do not read this as an"
             " empty thread: points may already have been answered in it."
         )
-    if dropped == 1:
+    if not dropped:
+        noun = "entry" if total == 1 else "entries"
+        return f"All {total} {noun} {_verb(total)}, oldest first."
+    if pinned and shown == 1:
+        noun = "comment was" if dropped == 1 else f"{dropped} comments were"
         return (
-            f"{shown} of {total} entries follow, oldest first. The"
-            " oldest entry was dropped to fit the byte budget."
+            f"1 of {total} entries {_verb(1)}: the description, and no"
+            f" comments. The {noun} dropped to fit the byte budget."
         )
-    if dropped:
+    if pinned:
+        oldest = (
+            "oldest comment was" if dropped == 1 else f"{dropped} oldest comments were"
+        )
+        plural = "comment" if shown == 2 else "comments"
         return (
-            f"{shown} of {total} entries follow, oldest first. The"
-            f" {dropped} oldest entries were dropped to fit the byte"
-            " budget."
+            f"{shown} of {total} entries {_verb(shown)}: the description, then the"
+            f" newest {plural}. The {oldest} dropped to fit the byte budget."
         )
-    return f"All {total} entries follow, oldest first."
+    entries = "oldest entry was" if dropped == 1 else f"{dropped} oldest entries were"
+    return (
+        f"{shown} of {total} entries {_verb(shown)}, oldest first. The {entries}"
+        " dropped to fit the byte budget."
+    )
 
 
 def write_fenced(out_path: str, summary: str, blocks: list) -> None:
@@ -498,7 +523,7 @@ def write_fenced(out_path: str, summary: str, blocks: list) -> None:
     preamble naming one value and a fence carrying another would tell the
     reviewer to distrust the real fence and trust whatever an author wrote.
     """
-    nonce = run_nonce()
+    nonce = review_io.run_nonce("DISCUSSION_NONCE")
     begin = DISCUSSION_FENCE.format("BEGIN", nonce)
     end = DISCUSSION_FENCE.format("END", nonce)
     with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
@@ -506,8 +531,7 @@ def write_fenced(out_path: str, summary: str, blocks: list) -> None:
         handle.write(f"\n{summary}\n")
         if blocks:
             handle.write(f"\n{begin}\n")
-            for block in blocks:
-                handle.write(block)
+            handle.writelines(blocks)
             handle.write(f"{end}\n\n{DISCUSSION_POSTAMBLE}\n")
 
 
@@ -516,8 +540,10 @@ def write_discussion(
 ) -> int:
     """Render the PR description and comment thread into `out_path`.
 
-    Over `budget`, whole entries are dropped OLDEST-first: the newest
-    comment is the one that answers the current code.
+    Over `budget`, whole COMMENTS are dropped OLDEST-first and the
+    description is never evicted by one: the newest comment is the one that
+    answers the current code, and the description is the only statement of
+    what the change is for.
     """
     entries = discussion_entries(pull, issues, reviews)
     total = len(entries)
@@ -527,15 +553,20 @@ def write_discussion(
     cap = budget // 4 if budget > 0 else 0
     rendered = [render_entry(e, i + 1, total, cap) for i, e in enumerate(entries)]
 
-    keep_from = _keep_from(rendered, budget)
-    kept = rendered[keep_from:]
-    summary = _discussion_summary(len(kept), total, keep_from)
+    head, start = _kept_span(
+        rendered, bool(entries) and entries[0]["kind"] == DESCRIPTION, budget
+    )
+    kept = rendered[:head] + rendered[start:]
+    dropped = start - head
+    summary = _discussion_summary(len(kept), total, dropped, bool(head))
 
     write_fenced(out_path, summary, kept)
 
-    removed = sum(sum((e.get("removed") or {}).values()) for e in entries[keep_from:])
+    removed = sum(
+        sum((e.get("removed") or {}).values()) for e in entries[:head] + entries[start:]
+    )
     print(f"Discussion entries: {len(kept)}")
-    print(f"Discussion dropped: {keep_from}")
+    print(f"Discussion dropped: {dropped}")
     print(f"Discussion sanitised: {removed}")
     print(f"Discussion bytes: {os.path.getsize(out_path)}")
     return 0

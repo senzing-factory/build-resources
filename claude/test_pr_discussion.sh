@@ -95,7 +95,7 @@ check "a crafted login cannot forge a fifth entry header" \
 # The attribution line is what lets a maintainer's rationale retire a
 # finding, so a commenter who can forge one puts words in an OWNER's
 # mouth. Bodies are quoted onto "| " and headers onto "|= ", and
-# _quote_block emits nothing else -- so a body line reading "|= entry"
+# review_io.quote_block emits nothing else -- so a body line reading "|= entry"
 # comes out "| |= entry". Unforgeable by construction, not by sanitizing.
 check "a comment body cannot forge an entry header" \
   '1' "$(grep -c '^| |= entry 9 of 9' "$WORK/d_all.md")"
@@ -104,17 +104,68 @@ check "a body-forged header never reaches the header channel" \
 check "an author_association outside GitHub's vocabulary reads UNKNOWN" \
   '1' "$(grep -c '(UNKNOWN)' "$WORK/d_all.md")"
 
-# The newest comment is the one that answers the current code, so the budget
-# drops from the other end. Asserted by which entries survive, not by a
-# hardcoded byte count, which would break on any wording change.
-LOG=$(drun 150 d_small.md)
-check "the oldest entry is the first one dropped" \
-  '0' "$(grep -c '^|= entry 1 of 4' "$WORK/d_small.md" || true)"
+# The description says what the change is FOR, so it is billed first and never
+# evicted by comments; the rest of the budget is spent newest-first, because
+# the newest comment answers the current code.
+LOG=$(drun 250 d_small.md)
+check "the description is never evicted by comments" \
+  '1' "$(grep -c '^|= entry 1 of 4' "$WORK/d_small.md")"
 check "the newest entry is kept" \
   '1' "$(grep -c '^|= entry 4 of 4' "$WORK/d_small.md")"
+check "the oldest COMMENT is dropped first" \
+  '0' "$(grep -c '^|= entry 2 of 4' "$WORK/d_small.md" || true)"
+# A budget holding one entry keeps the description over the newest comment:
+# without it the reviewer has no statement of intent at all.
+drun 150 d_squeeze.md >/dev/null
+check "a one-entry budget keeps the description, not the newest comment" \
+  '1' "$(grep -c '^|= entry 1 of 4' "$WORK/d_squeeze.md")"
+# The sentence must describe the block beneath it: promising "the newest
+# comments" above a fence holding only the description is the same class of
+# falsehood as telling the model an exhausted thread was empty.
+check "and says no comments follow, because none do" \
+  '1' "$(grep -c '1 of 4 entries follows: the description, and no comments' \
+    "$WORK/d_squeeze.md")"
+# One entry takes a singular verb while the noun still counts the thread, so
+# the two cannot share a helper and neither is covered by the other.
+check "an unlimited budget agrees noun and verb with the total" \
+  '1' "$(grep -c 'All 4 entries follow, oldest first' "$WORK/d_all.md")"
+# A description and nothing else is the commonest thread there is, and it is
+# the only case where the noun is singular too.
+printf '%s\n' \
+  '[{"id":3,"body":"newest","created_at":"2026-10-03T00:00:00Z","author_association":"MEMBER","user":{"login":"m"}}]' \
+  > "$WORK/d_plain1.json"
+printf '%s\n' '[]' > "$WORK/d_none_at_all.json"
+( cd "$WORK" && MAX_DISCUSSION_BYTES=0 DISCUSSION_NONCE="$NONCE" \
+    python3 "$SCRIPT" d_lone.md d_pr.json d_none_at_all.json d_none_at_all.json ) \
+  > /dev/null
+check "a description with no comments reads singular throughout" \
+  '1' "$(grep -c 'All 1 entry follows, oldest first' "$WORK/d_lone.md")"
+# Exactly one comment dropped, with the description kept: the only path to
+# the singular "The comment was dropped".
+( cd "$WORK" && MAX_DISCUSSION_BYTES=150 DISCUSSION_NONCE="$NONCE" \
+    python3 "$SCRIPT" d_one_cut.md d_pr.json d_plain1.json d_none_at_all.json ) \
+  > /dev/null
+check "one dropped comment beside a kept description reads singular" \
+  '1' "$(grep -c 'The comment was dropped' "$WORK/d_one_cut.md")"
+check "and no comment header is in the block to contradict it" \
+  '0' "$(grep -c '^|= entry .*comment' "$WORK/d_squeeze.md" || true)"
+check "and drops the newest comment to do it" \
+  '0' "$(grep -c '^|= entry 4 of 4' "$WORK/d_squeeze.md" || true)"
 check "kept plus dropped accounts for the whole thread" '4' \
   "$(( $(field_of "$LOG" 'Discussion entries') \
        + $(field_of "$LOG" 'Discussion dropped') ))"
+# An inequality rather than a byte count, so no wording change breaks it.
+# A budget exactly equal to the reserved description used to reach _keep_from
+# as 0, which means "no backstop", and emitted the whole thread.
+fenced_bytes() {
+  sed -n "/^===== BEGIN UNTRUSTED PR DISCUSSION ${NONCE} /,/^===== END UNTRUSTED PR DISCUSSION ${NONCE} /p" \
+    "$1" | sed '1d;$d' | wc -c
+}
+for b in 98 99 100 101 150 250; do
+  drun "$b" "d_budget_$b.md" > /dev/null
+  check "the fenced block fits a budget of $b" 'ok' \
+    "$([ "$(fenced_bytes "$WORK/d_budget_$b.md")" -le "$b" ] && echo ok || echo over)"
+done
 
 # One enormous comment must not evict the rest of the thread, so each entry
 # is capped at a quarter of the budget and says it was cut.
@@ -125,6 +176,24 @@ printf '%s\n' \
 drun 400 d_trunc.md d_big.json >/dev/null
 check "an oversized entry is truncated rather than dropped whole" \
   '1' "$(grep -c 'entry truncated to fit the byte budget' "$WORK/d_trunc.md")"
+# Mutation showed the singular arm was executed but never asserted, so an
+# always-plural wording passed the whole suite.
+check "one dropped comment reads singular, and names one comment kept" \
+  '1' "$(grep -c 'the description, then the newest comment\. The oldest comment was dropped' \
+    "$WORK/d_trunc.md")"
+
+# Removals inside the PINNED description must still be counted: the sum runs
+# over the survivors, and dropping the description from that sum passed the
+# whole suite before this check existed.
+printf '%s\n' \
+  '{"number":9,"id":9,"title":"t","body":"B<!-- hidden -->","created_at":"2026-10-01T00:00:00Z","author_association":"OWNER","user":{"login":"sam"}}' \
+  > "$WORK/d_pr_dirty.json"
+SAN=$( cd "$WORK" && MAX_DISCUSSION_BYTES=150 DISCUSSION_NONCE="$NONCE" \
+  python3 "$SCRIPT" d_san.md d_pr_dirty.json d_issue.json d_review.json )
+check "a removal inside the reserved description is still counted" \
+  '1' "$(field_of "$SAN" 'Discussion sanitised')"
+check "even when every comment was dropped" \
+  '1' "$(grep -c 'and no comments' "$WORK/d_san.md")"
 
 # An exhausted budget is NOT an empty thread, and saying so was a real
 # defect: the workflow sets MAX_DISCUSSION_BYTES=1 whenever the patches have
@@ -139,6 +208,19 @@ check "a starved budget does not claim the thread was empty" \
 check "a starved budget says every entry was dropped to fit" \
   '1' "$(grep -c 'All 4 entries were dropped to fit the byte budget' \
     "$WORK/d_starved.md")"
+# The reservation is keyed on KIND, not on "something is first". The workflow
+# writes {} for the pull when that fetch fails, so comments with no
+# description reach here, and reserving one would promise the model a
+# description the fence does not contain.
+printf '%s\n' '{}' > "$WORK/d_no_pull.json"
+printf '%s\n' \
+  '[{"id":2,"body":"older","created_at":"2026-10-02T00:00:00Z","author_association":"NONE","user":{"login":"a"}},{"id":3,"body":"newest","created_at":"2026-10-03T00:00:00Z","author_association":"MEMBER","user":{"login":"m"}}]' \
+  > "$WORK/d_plain.json"
+( cd "$WORK" && MAX_DISCUSSION_BYTES=120 DISCUSSION_NONCE="$NONCE" \
+    python3 "$SCRIPT" d_no_pull.md d_no_pull.json d_plain.json d_review.json ) > /dev/null
+check "no description means nothing is reserved" \
+  '0' "$(grep -c 'the description' "$WORK/d_no_pull.md" || true)"
+
 # No thread at all must not leave the model hunting for a block that is not
 # there, and must not emit delimiters wrapping nothing.
 printf '%s\n' '{}' > "$WORK/d_none.json"
@@ -352,8 +434,18 @@ printf '%s\n' \
   > "$WORK/d_undated.json"
 ( cd "$WORK" && MAX_DISCUSSION_BYTES=0 DISCUSSION_NONCE="$NONCE" \
     python3 "$SCRIPT" d_undated.md d_pr.json d_undated.json d_review.json ) > /dev/null
-check "an entry with an unparseable timestamp sorts before a dated one" \
-  '1' "$(grep -n '^|= entry ' "$WORK/d_undated.md" | head -1 | grep -c 'at unknown')"
+check "the description sorts first even when a comment has no timestamp" \
+  '1' "$(grep -n '^|= entry ' "$WORK/d_undated.md" | head -1 \
+    | grep -c 'pull request description')"
+check "an unparseable timestamp still sorts before a dated one among comments" \
+  '1' "$(grep -n '^|= entry ' "$WORK/d_undated.md" | sed -n 2p | grep -c 'at unknown')"
+# The description is located by KIND, not by index: ranking it on time alone
+# let one undated comment take position 1 and silently turn the reservation
+# off, which is the defect this file exists to prevent.
+drun 140 d_undated_tight.md d_undated.json > /dev/null
+check "and it survives a tight budget with an undated comment present" \
+  '1' "$(grep -c '^|= entry 1 of .*: pull request description' \
+    "$WORK/d_undated_tight.md")"
 
 # --help is a request, not a usage error: stdout and exit 0.
 echo "pr_discussion.py --help"

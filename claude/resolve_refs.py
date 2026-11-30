@@ -71,7 +71,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import review_io  # noqa: E402  pylint: disable=wrong-import-position
+import review_io  # noqa: E402, RUF100  pylint: disable=wrong-import-position
 
 # A `uses:` line on either side of a diff. The optional `-` after the
 # indentation is the YAML list dash, present on a step's `uses:` and absent on
@@ -263,7 +263,7 @@ def pairs(manifest: str, base: str, head: str, overflow: str = "") -> int:
     """
     paths = [
         f":(literal){path}"
-        for status, path, _ in review_io.read_manifest(manifest)
+        for status, path, _token, _cut in review_io.read_manifest(manifest)
         if status != review_io.REMOVED and path.endswith((".yml", ".yaml"))
     ]
     if not paths:
