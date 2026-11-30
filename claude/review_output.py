@@ -807,8 +807,7 @@ def base_paths(base: str) -> set:
                 "--name-only",
                 base,
             ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=True,
         ).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
@@ -1528,9 +1527,11 @@ def drop_section(counts: dict) -> tuple:
         ("schema", "rejected by the output schema check"),
         (
             "unsafe",
-            "refused for text that would forge the comment's own structure"
-            " (a newline or an HTML comment in the message, a backtick in"
-            " the path)",
+            (
+                "refused for text that would forge the comment's own"
+                " structure (a newline or an HTML comment in the message, a"
+                " backtick in the path)"
+            ),
         ),
     ):
         if counts.get(key):
@@ -1543,8 +1544,11 @@ def duplicate_section(count: int) -> tuple:
     phrase = "finding was" if count == 1 else "findings were"
     return (
         "Duplicates removed",
-        f"{count} {phrase} reported more than once, identically. One copy of"
-        " each is in the comment above; no distinct wording was discarded.",
+        (
+            f"{count} {phrase} reported more than once, identically. One copy"
+            " of each is in the comment above; no distinct wording was"
+            " discarded."
+        ),
     )
 
 
@@ -1557,9 +1561,11 @@ def restored_section(count: int) -> tuple:
     phrase = "finding cites" if count == 1 else "findings cite"
     return (
         "Anchors not checked",
-        f"{count} {phrase} a path reverted to base content before the"
-        " review ran, so the line numbers could not be checked against the"
-        " checkout. The severity stands.",
+        (
+            f"{count} {phrase} a path reverted to base content before the"
+            " review ran, so the line numbers could not be checked against"
+            " the checkout. The severity stands."
+        ),
     )
 
 
@@ -2510,37 +2516,39 @@ def metrics(argv: list, kept: list, counts: dict, size: int) -> int:
     if target:
         blockers = sum(1 for f in kept if f.severity == "BLOCKER")
         with open(target, "a", encoding="utf-8") as handle:
-            for key, value in (
-                ("REVIEW_FINDINGS", len(kept)),
-                ("REVIEW_BLOCKERS", blockers),
-                ("REVIEW_RISKS", len(kept) - blockers),
-                ("REVIEW_PADDING_REJECTED", counts["padding"]),
-                ("REVIEW_BLIND_REROUTED", counts["blind"]),
-                ("REVIEW_ANCHOR_DOWNGRADED", counts["anchor"]),
-                ("REVIEW_ANCHOR_UNVERIFIED", counts["unverified"]),
-                ("REVIEW_SELF_DISCLAIMED", counts["disclaimer"]),
-                ("REVIEW_PROSE_REJECTED", counts["prose"]),
-                ("REVIEW_DUPLICATES", counts["duplicate"]),
-                ("REVIEW_SCHEMA_REJECTED", counts["schema"]),
-                ("REVIEW_UNSAFE_REJECTED", counts["unsafe"]),
-                ("REVIEW_MESSAGE_NORMALISED", counts["normalised"]),
-                ("REVIEW_NO_VERDICT", counts["no_verdict"]),
-                ("REVIEW_NOTES_RECORDED", counts.get("notes_recorded", 0)),
-                ("REVIEW_NOTES", counts.get("notes", 0)),
-                ("REVIEW_NOTES_WITHHELD", counts.get("notes_withheld", 0)),
-                ("REVIEW_NOTES_REFUSED", counts.get("note_refused", 0)),
-                ("REVIEW_PREREQUISITES", counts.get("prerequisites", 0)),
-                (
-                    "REVIEW_PREREQUISITES_REFUSED",
-                    counts.get("prerequisites_refused", 0),
-                ),
-                ("REVIEW_DROPPED_FOR_SPACE", counts.get("space", 0)),
-                ("REVIEW_CHARS", size),
-                ("REVIEW_PREV_CHARS", prev_chars),
-                ("REVIEW_PREV_FINDINGS", prev_findings),
-                ("REVIEW_REGRESSION", regression),
-            ):
-                handle.write(f"{key}={value}\n")
+            handle.writelines(
+                f"{key}={value}\n"
+                for key, value in (
+                    ("REVIEW_FINDINGS", len(kept)),
+                    ("REVIEW_BLOCKERS", blockers),
+                    ("REVIEW_RISKS", len(kept) - blockers),
+                    ("REVIEW_PADDING_REJECTED", counts["padding"]),
+                    ("REVIEW_BLIND_REROUTED", counts["blind"]),
+                    ("REVIEW_ANCHOR_DOWNGRADED", counts["anchor"]),
+                    ("REVIEW_ANCHOR_UNVERIFIED", counts["unverified"]),
+                    ("REVIEW_SELF_DISCLAIMED", counts["disclaimer"]),
+                    ("REVIEW_PROSE_REJECTED", counts["prose"]),
+                    ("REVIEW_DUPLICATES", counts["duplicate"]),
+                    ("REVIEW_SCHEMA_REJECTED", counts["schema"]),
+                    ("REVIEW_UNSAFE_REJECTED", counts["unsafe"]),
+                    ("REVIEW_MESSAGE_NORMALISED", counts["normalised"]),
+                    ("REVIEW_NO_VERDICT", counts["no_verdict"]),
+                    ("REVIEW_NOTES_RECORDED", counts.get("notes_recorded", 0)),
+                    ("REVIEW_NOTES", counts.get("notes", 0)),
+                    ("REVIEW_NOTES_WITHHELD", counts.get("notes_withheld", 0)),
+                    ("REVIEW_NOTES_REFUSED", counts.get("note_refused", 0)),
+                    ("REVIEW_PREREQUISITES", counts.get("prerequisites", 0)),
+                    (
+                        "REVIEW_PREREQUISITES_REFUSED",
+                        counts.get("prerequisites_refused", 0),
+                    ),
+                    ("REVIEW_DROPPED_FOR_SPACE", counts.get("space", 0)),
+                    ("REVIEW_CHARS", size),
+                    ("REVIEW_PREV_CHARS", prev_chars),
+                    ("REVIEW_PREV_FINDINGS", prev_findings),
+                    ("REVIEW_REGRESSION", regression),
+                )
+            )
     return 0
 
 

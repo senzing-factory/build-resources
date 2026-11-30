@@ -531,13 +531,12 @@ def write_fenced(
         handle.write(PATCH_HEADING.encode("utf-8"))
         if blocks:
             handle.write(PATCH_PREAMBLE.format(nonce=nonce).encode("utf-8"))
-        handle.write(f"\n{summary}\n".encode("utf-8"))
+        handle.write(f"\n{summary}\n".encode())
         handle.write(_not_supplied(disclosure).encode("utf-8", "surrogateescape"))
         if blocks:
-            handle.write(f"\n{begin}\n".encode("utf-8"))
-            for block in blocks:
-                handle.write(block)
-            handle.write(f"{end}\n\n{PATCH_POSTAMBLE}\n".encode("utf-8"))
+            handle.write(f"\n{begin}\n".encode())
+            handle.writelines(blocks)
+            handle.write(f"{end}\n\n{PATCH_POSTAMBLE}\n".encode())
 
 
 def _report(

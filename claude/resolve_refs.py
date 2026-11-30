@@ -71,7 +71,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import review_io  # noqa: E402  pylint: disable=wrong-import-position
+import review_io  # noqa: E402, RUF100  pylint: disable=wrong-import-position
 
 # A `uses:` line on either side of a diff. The optional `-` after the
 # indentation is the YAML list dash, present on a step's `uses:` and absent on

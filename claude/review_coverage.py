@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Two lines over the 1000 default; splitting the measurement from its own
+# disclosure to save two would be the worse trade.
+# pylint: disable=too-many-lines
 """Measure how much of a pull request the reviewer actually opened.
 
     review_coverage.py <manifest.tsv> <transcript.jsonl> [--workspace DIR]
@@ -562,7 +565,7 @@ class Split(NamedTuple):
     missing: list
 
 
-def _supply_state(repo_path: str, ledger: dict) -> str:
+def _supply_state(repo_path: str, ledger: dict | None) -> str:
     """This row's ledger state, or "" when no ledger was given.
 
     An empty string puts the row in the read population, which is the old
@@ -573,7 +576,11 @@ def _supply_state(repo_path: str, ledger: dict) -> str:
 
 
 def measure(
-    rows: list, read: Seen, tried: Seen, restored: tuple = (), ledger: dict = None
+    rows: list,
+    read: Seen,
+    tried: Seen,
+    restored: tuple = (),
+    ledger: dict | None = None,
 ) -> Split:
     """Each manifest row placed, given the manifest, the ledger and the reads.
 
@@ -704,7 +711,7 @@ def tally(split: Split, reads: Reads, seen: Seen, measured: bool) -> Tally:
     )
 
 
-def supply_ledger(path: str) -> dict:
+def supply_ledger(path: str) -> dict | None:
     """{repo path: ledger state} from `patch_block.py`, or None.
 
     None, not an empty dict, when no ledger was asked for: the two mean
@@ -768,16 +775,16 @@ def write_counts(path: str, tallies: Tally) -> None:
             len(exempt),
         )
     with open(path, "a", encoding="utf-8") as handle:
-        for key, value in zip(COUNT_KEYS, values):
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in zip(COUNT_KEYS, values))
         if tallies.supply_measured:
             supply = (
                 len(tallies.supplied) + len(tallies.missing),
                 len(tallies.supplied),
                 len(tallies.missing),
             )
-            for key, value in zip(SUPPLY_KEYS, supply):
-                handle.write(f"{key}={value}\n")
+            handle.writelines(
+                f"{key}={value}\n" for key, value in zip(SUPPLY_KEYS, supply)
+            )
 
 
 def write_missed(path: str, uncovered: list) -> None:
@@ -791,8 +798,7 @@ def write_missed(path: str, uncovered: list) -> None:
     if len(uncovered) > MISSED_LIST_CAP:
         missed.append(f"(+{len(uncovered) - MISSED_LIST_CAP} more)")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        for entry in missed:
-            handle.write(f"{entry}\n")
+        handle.writelines(f"{entry}\n" for entry in missed)
 
 
 def empty_population(tallies: Tally) -> str:

@@ -411,8 +411,7 @@ def local_patches_from_bytes(data: bytes, globs: list) -> tuple:
         if not path or excluded(path, globs):
             continue
         if any(
-            line.startswith(b"Binary files ") or line.startswith(b"GIT binary patch")
-            for line in section
+            line.startswith((b"Binary files ", b"GIT binary patch")) for line in section
         ):
             patches[path] = b""
             binary.add(path)
@@ -479,7 +478,7 @@ def rename_patch(record: dict) -> bytes:
         "similarity index 100%\n"
         f"rename from {old}\n"
         f"rename to {record['filename']}\n"
-    ).encode("utf-8")
+    ).encode()
 
 
 def patch_for(record: dict, local: dict) -> bytes:
@@ -516,8 +515,7 @@ def _git(args: list, cwd: str = ".") -> bytes:
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         check=False,
     )
     if proc.returncode != 0:
@@ -1109,7 +1107,7 @@ def _write_patch(patch: bytes, index: int, out_dir: str) -> str:
     return f"{out_dir}/{name}"
 
 
-def _truncated_token(record: dict, token: str) -> str:
+def _truncated_token(record: dict, token: str | None) -> str:
     """The manifest's fifth column for one row.
 
     NOT the record's mark alone: the budget may have dropped what the cap

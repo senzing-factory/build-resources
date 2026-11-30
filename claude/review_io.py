@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """The file conventions the reviewer's helper programs share.
 
 Nine small things with more than one caller: the manifest's quoting
