@@ -28,6 +28,9 @@ jobs:
   # test_review_git.sh builds one as well, and poisons its `.git/config` with
   # a diff driver: what is worth asserting about that wrapper is that the
   # driver does not fire, not that a flag is spelled correctly.
+  # ALSO RUNS THE REPOSITORY-CONFIGURATION CHECKS below. Kept in this job
+  # rather than a new one: a new job is a new check-run name, and the fleet's
+  # required-check sets name jobs exactly.
   claude-helper-tests:
     runs-on: ubuntu-latest
     # Shell suites over local fixtures, no network: seconds in practice.
@@ -57,6 +60,16 @@ jobs:
           ./claude/test_review_output.sh
           ./claude/test_review_text.sh
           ./claude/test_review_workflow.sh
+
+      - name: Check this repository's own dispatches float on the major tag
+        run: |
+          ./.github/scripts/test-check-internal-dispatches.sh
+          ./.github/scripts/check-internal-dispatches.sh
+
+      - name: Check dependabot cooldown exclusions use the right key
+        run: |
+          ./.github/scripts/test-check-dependabot-cooldown.sh
+          ./.github/scripts/check-dependabot-cooldown.sh
 
   lint-code-base:
     permissions:

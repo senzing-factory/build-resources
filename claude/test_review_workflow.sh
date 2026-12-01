@@ -482,7 +482,8 @@ NOT_EXECUTABLE=""
 while IFS= read -r suite; do
   [ -n "$suite" ] || continue
   [ -x "$HERE/../$suite" ] || NOT_EXECUTABLE="$NOT_EXECUTABLE $suite"
-done < <(grep -oE '\./claude/[A-Za-z0-9_]+\.sh' "$LINT_WORKFLOW_FILE" | sort -u)
+done < <(grep -oE '\./(claude|\.github/scripts)/[A-Za-z0-9_.-]+\.sh' \
+           "$LINT_WORKFLOW_FILE" | sort -u)
 check "every fixture suite the lint workflow runs is executable" \
   '' "$NOT_EXECUTABLE"
 
@@ -500,9 +501,15 @@ check "the lint workflow states no suite count that can go stale" \
 # And the other direction: a suite that exists and is never invoked is the
 # exact hole this file was written to close -- six suites covered the helpers
 # and nothing covered the workflow, so there was nothing that could fail.
+# Both directories that hold suites: `.github/scripts/` would otherwise sit
+# outside every guard in this block.
 UNWIRED=""
-for path in "$HERE"/test_*.sh; do
-  name="./claude/$(basename "$path")"
+for path in "$HERE"/test[-_]*.sh "$HERE"/../.github/scripts/test[-_]*.sh; do
+  [ -f "$path" ] || continue
+  case "$path" in
+    *"/.github/scripts/"*) name="./.github/scripts/$(basename "$path")" ;;
+    *) name="./claude/$(basename "$path")" ;;
+  esac
   grep -qF -- "$name" "$LINT_WORKFLOW_FILE" || UNWIRED="$UNWIRED $name"
 done
 check "every fixture suite present on disk is wired into the lint workflow" \

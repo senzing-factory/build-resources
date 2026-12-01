@@ -113,6 +113,16 @@ jobs:
           VALIDATE_GO_RELEASER: false
           VALIDATE_GOOGLE_JAVA_FORMAT: false
           VALIDATE_JAVA: false
+          # DISABLED FLEET-WIDE 2026-11-19. jscpd finds copy-pasted logic that
+          # will diverge; this estate is declarative config whose value is that
+          # every repository looks the same, so its signal is our design goal.
+          # Every finding to date has been deliberate duplication -- the shared
+          # Slack-notification block, CONTRIBUTING.md boilerplate. 142 repos had
+          # already neutered it one at a time with a private `.jscpd.json`
+          # (thresholds up to 81%, `ignore: **/*.py` in a Python repo, `{}`),
+          # which is worse than keeping or dropping it: an unfalsifiable check
+          # that looks green because each repository bribed it.
+          VALIDATE_JSCPD: false
           VALIDATE_NATURAL_LANGUAGE: false
           VALIDATE_PYTHON: false
           VALIDATE_PYTHON_BLACK: false
