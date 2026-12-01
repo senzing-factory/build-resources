@@ -48,3 +48,9 @@ paths:
       # the `job` context.
       - 'property "workflow_sha" is not defined in object type'
       - 'property "workflow_repository" is not defined in object type'
+  # Same property, same reason, for the same purpose: pinning this reusable's
+  # own scripts to the ref the caller asked for. Read the entry above before
+  # touching either.
+  .github/workflows/linter.yaml:
+    ignore:
+      - 'property "workflow_sha" is not defined in object type'

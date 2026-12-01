@@ -33,7 +33,95 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # A STEP, not a job: a new job is a new check-run name, and the fleet's
+      # required-check sets name jobs exactly. `job.workflow_sha` is this
+      # reusable's own commit, so the script cannot drift from the workflow
+      # that calls it. The tree is REMOVED by the cleanup step below, before
+      # super-linter runs -- that removal is the only thing keeping it out of
+      # the lint walk, and it is why the checkout cannot go in a later step.
+      - name: check out this workflow's own scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .build-resources
+          persist-credentials: false
+          ref: ${{ job.workflow_sha }}
+          repository: senzing-factory/build-resources
+
+      # ONE STEP, deliberately. Two steps meant the second needed
+      # `if: !cancelled()` to report alongside a failing first -- and that
+      # condition also let it run when the guard below had just REFUSED the
+      # checkout as unverified, and when the checkout itself had failed. Both
+      # checks now sit behind the one guard and both always report.
+      #
+      # The schema is the general net: the vendored SchemaStore copy sets
+      # `additionalProperties: false` on every block, so it rejects any typo'd
+      # key. It cannot say what a wrong key COSTS, which is what the script
+      # adds.
+      #
+      # HASH-PINNED, not version-pinned. `check-jsonschema==0.39.0` names one
+      # package and lets pip resolve thirteen more from PyPI at job time, in a
+      # job holding `pull-requests: write` -- three of them ship compiled
+      # extensions. `--require-hashes` makes pip refuse any file not listed.
+      # Regenerate the file with gen-check-jsonschema-requirements.sh.
+      - name: Check the dependabot config
+        env:
+          EXPECTED_SHA: ${{ job.workflow_sha }}
+          SCRIPTS: .build-resources/.github/scripts
+        run: |
+          # Empty means the context did not supply it (Enterprise Server), and
+          # the checkout above then took the default branch. Refuse rather than
+          # check against an unverified script.
+          if [ -z "${EXPECTED_SHA}" ]; then
+            echo "::error::job.workflow_sha did not resolve; cannot verify the scripts' ref"
+            exit 1
+          fi
+          if [ ! -d "${SCRIPTS}" ]; then
+            echo "::error::the build-resources checkout is missing; its step must have failed"
+            exit 1
+          fi
+          # EXISTENCE IS NOT THE PIN. Both scripts exist on the default branch
+          # too, so a checkout that silently took `main` passes a -d test while
+          # running code this workflow never reviewed -- measured on the
+          # reviewer's own guard, five runs pinned at a branch that every one
+          # of them ignored. Compare the commit. `^{commit}` because at `@v4`
+          # job.workflow_sha is the ANNOTATED TAG object, not the commit.
+          ACTUAL=$(git -C .build-resources rev-parse HEAD 2>/dev/null || echo "")
+          EXPECT=$(git -C .build-resources rev-parse -q --verify "${EXPECTED_SHA}^{commit}" 2>/dev/null || echo "${EXPECTED_SHA}")
+          if [ "${ACTUAL}" != "${EXPECT}" ]; then
+            echo "::error::scripts are at ${ACTUAL:-unknown}, expected ${EXPECT}"
+            exit 1
+          fi
+
+          rc=0
+          "./${SCRIPTS}/check-dependabot-cooldown.sh" || rc=1
+
+          found=""
+          for f in .github/dependabot.yml .github/dependabot.yaml; do
+            [ -f "$f" ] && found="$found $f"
+          done
+          if [ -z "$found" ]; then
+            echo "no dependabot config here; nothing to validate against the schema"
+            exit "$rc"
+          fi
+          # its own venv: a user install shadows requests/urllib3/attrs for
+          # anything later in the job
+          python3 -m venv "${RUNNER_TEMP}/cjs"
+          "${RUNNER_TEMP}/cjs/bin/pip" install --quiet --disable-pip-version-check \
+            --require-hashes -r "${SCRIPTS}/check-jsonschema-requirements.txt"
+          # shellcheck disable=SC2086 # deliberate word split: a list of paths
+          "${RUNNER_TEMP}/cjs/bin/check-jsonschema" --builtin-schema vendor.dependabot $found || rc=1
+          exit "$rc"
+
+      - name: remove the nested checkout
+        if: ${{ always() }}
+        run: rm -rf .build-resources
+
       - name: lint code base
+        # Runs even when the config check above failed: `lint code base` means
+        # the codebase was linted, and a dependabot finding must not swallow
+        # every other result. The nested checkout is already gone -- the
+        # cleanup step above is `always()`, so this does not reintroduce it.
+        if: ${{ !cancelled() }}
         uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
           DEFAULT_BRANCH: main
@@ -44,4 +132,14 @@ jobs:
           VALIDATE_ALL_CODEBASE: ${{ inputs.validate-all-codebase }}
           VALIDATE_BIOME_FORMAT: false
           VALIDATE_BIOME_LINT: false
+          # DISABLED FLEET-WIDE 2026-11-19. jscpd finds copy-pasted logic that
+          # will diverge; this estate is declarative config whose value is that
+          # every repository looks the same, so its signal is our design goal.
+          # Every finding to date has been deliberate duplication -- the shared
+          # Slack-notification block, CONTRIBUTING.md boilerplate. 142 repos had
+          # already neutered it one at a time with a private `.jscpd.json`
+          # (thresholds up to 81%, `ignore: **/*.py` in a Python repo, `{}`),
+          # which is worse than keeping or dropping it: an unfalsifiable check
+          # that looks green because each repository bribed it.
+          VALIDATE_JSCPD: false
           VALIDATE_SHELL_SHFMT: false

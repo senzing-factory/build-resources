@@ -12,11 +12,9 @@ permissions: {}
 
 jobs:
   review:
-    # Pinned to an exact tag, not the floating @v4. `v4` is parked on the
-    # rolled-back 4.5.1, so this repository has been reviewing its own changes
-    # to the reviewer with a version from before every rewrite -- including
-    # the two most recent, which it therefore never exercised.
-    uses: senzing-factory/build-resources/.github/workflows/claude-pull-request-review.yaml@0707e20ef8c2a57a5ff0904d8f6ff810b0650682 # 4.10.5
+    # At the floating major on purpose: this repository reviews its own
+    # changes with the reviewer the fleet is running.
+    uses: senzing-factory/build-resources/.github/workflows/claude-pull-request-review.yaml@v4
     permissions:
       contents: read
       pull-requests: write
