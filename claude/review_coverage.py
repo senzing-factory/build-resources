@@ -166,7 +166,7 @@ LF so one path cannot forge a TSV row), so they are unescaped back to the
 real path before matching -- compared raw, any path containing a backslash or
 a tab could never match the transcript and would be reported unread forever.
 
-OUTPUT. A human-readable report on stdout, and with `--github-env`, four
+OUTPUT. A human-readable report on stdout, and with `--github-env`, these
 COUNTS appended to that file:
 
     COVERAGE_TOTAL      openable rows that still had to be fetched
@@ -176,6 +176,13 @@ COUNTS appended to that file:
     SUPPLY_TOTAL        rows a patch was written for
     SUPPLY_SUPPLIED     rows whose patch reached the prompt
     SUPPLY_MISSING      rows whose patch the prompt budget dropped
+    COVERAGE_READ_CALLS   `Read` calls with a usable path, diagnostic only
+    COVERAGE_SEARCH_CALLS `Grep` calls it records
+
+The two CALL counts follow `degraded`, not the coverage counts: they are
+`unmeasured` when the envelope could not be read OR when the transcript
+yielded no event at all, and a measured number otherwise -- a zero there is
+a claim the gate acts on, so it is never the shape of a failure to measure.
 
 The three SUPPLY counts are ALWAYS numbers. They are read off the ledger
 and the manifest, so no failure of the transcript can make them unknown,
@@ -187,9 +194,6 @@ saying WHAT IT WAS GIVEN and WHETHER IT TRIED -- `PATCH`, `WORKTREE`, either
 with `+TRIED`. A row nobody opened and one whose `Read` came back empty are
 different defects with different owners; the counts report them identically,
 and the transcript does not outlive the job to be asked again.
-
-all four being the token `unmeasured` instead whenever this run established
-nothing -- either of the two cases above.
 
 COUNTS ONLY, and `--missed-file` for the paths. That split is a fix, not a
 style: the paths come from the pull request's own tree, git permits a
@@ -246,6 +250,40 @@ UNMEASURED = "unmeasured"
 # none is the difference between "opened nothing" and "could not look".
 TOOL_BLOCKS = ("tool_use", "tool_result")
 
+# THE TOOL THAT SEARCHES THE TREE. An ALLOW LIST rather than "every tool
+# that is not Read": the output channel is itself a tool call, and counting
+# it would give every review a non-zero count -- the number the workflow's
+# coverage gate fails a search-mandating lane on.
+#
+# ~~`Glob` WAS IN THIS LIST~~ as the other way of looking around. CORRECTED:
+# pr-prompt-v2.md forbids the tree-wide form of it -- "Never `Glob` outside
+# the paths in the manifest" -- so a COMPLIANT `Glob` is manifest-scoped by
+# construction and can never be the search the Lane B mandate asks for. It
+# is the `review-git` hole again, narrower: optional rather than mandated,
+# so a hole and not an emptying.
+#
+# ~~`Bash` WAS IN THIS LIST~~, on the argument that over-counting is the
+# safe direction because a false failure across 170 repositories costs more
+# than a reviewer let through. CORRECTED: `Bash` is the transcript name for
+# `Bash(review-git:*)`, and `pr-prompt-v2.md` MANDATES a
+# `review-git diff --name-only HEAD^ HEAD` for the lockfile check -- so a
+# reviewer following the prompt cleared the gate having searched nothing,
+# and the sentence published beside its notes said a tree-wide search had
+# been made. Loose did not weaken the gate, it emptied it.
+#
+# What it still cannot see is what a `Grep` ASKED. One over a single path
+# counts the same as one over `.`, and a call that errored counts as a call.
+# That looseness is bounded -- both are a reviewer that at least went
+# looking -- and the prompt governs the rest.
+#
+# THE BLIND SPOT IS A PARTIAL RENAME. `NO_ENVELOPE` catches a CLI whose
+# tool vocabulary changed wholesale, because no block of any name parses.
+# A release that renamed only these two, leaving `Read` and the output
+# call alone, would parse, measure zero, and be indistinguishable from a
+# reviewer that did not look. Nothing in this repository can verify the
+# names; a `searches=` that goes to zero fleet-wide is the signal.
+SEARCH_TOOLS = ("Grep",)
+
 # Why a run is unmeasured. Separate values because the two are diagnosed in
 # different places -- a wrong --workspace against a CLI that moved under its
 # pin -- and a single boolean sent whoever reads the job log to one of them
@@ -264,6 +302,16 @@ COUNT_KEYS = (
 # The supply counts, written beside them and never as the token.
 SUPPLY_KEYS = ("SUPPLY_TOTAL", "SUPPLY_SUPPLIED", "SUPPLY_MISSING")
 
+# What the reviewer DID, as opposed to which rows it covered. `read=R/T`
+# empties to `0/0` whenever the prompt supplied every patch, which is most
+# pull requests, so the marker had no way to tell a run that searched the
+# tree from one that made no tool call at all -- and the second published
+# tree-wide absence claims it could not have checked. These two counts are
+# what separates them. Issue #403. A search is counted whatever it
+# returned: `Grep` finding nothing is the answer to an absence question,
+# so crediting only a hit would punish the correct result.
+CALL_KEYS = ("COVERAGE_READ_CALLS", "COVERAGE_SEARCH_CALLS")
+
 
 class Reads(NamedTuple):
     """What the transcript recorded about the reviewer's `Read` calls.
@@ -277,6 +325,13 @@ class Reads(NamedTuple):
     reads: how many lines parsed, and how many blocks of a type this program
     knows were in them. They are what separates a run that opened nothing
     from a transcript whose envelope this program can no longer read.
+
+    `search_calls` is every distinct `tool_use` call naming one of
+    SEARCH_TOOLS -- `Grep` alone, never `Glob` or the `review-git` Bash
+    calls, for the reasons recorded there. It is not coverage of
+    anything and is never added to a read count: a search answers a
+    question no row can be credited for, which is exactly why a reviewer
+    that made none of them cannot have checked what is NOT in the tree.
 
     `paths` is what RETURNED a file; `attempted` is every path a `Read` was
     issued for. A row in neither was never looked at; a row in `attempted`
@@ -292,6 +347,7 @@ class Reads(NamedTuple):
     unmatched: int
     events: int
     tool_events: int
+    search_calls: int
 
 
 def read_paths(transcript: str) -> Reads:
@@ -311,16 +367,20 @@ def read_paths(transcript: str) -> Reads:
     blocks of a type this program knows. A transcript that parsed and held
     no such block is one whose envelope has changed WHOLESALE, and it is
     unmeasured rather than empty -- see the module docstring.
+
+    `search_calls` counts the SEARCH_TOOLS calls, which no row is ever
+    credited for. See `Reads`.
     """
     requested: dict = {}
     results: dict = {}
+    searched: set = set()
     events = 0
     blocks = 0
     for event in review_io.json_lines(transcript):
         if event is None:
             continue
         events += 1
-        blocks += _collect(event, requested, results)
+        blocks += _collect(event, requested, results, searched)
 
     paths = {path for call, path in requested.items() if results.get(call) is True}
     # EVERY path a `Read` was issued for, whatever came back. The difference
@@ -339,10 +399,27 @@ def read_paths(transcript: str) -> Reads:
         unmatched=len(requested) - succeeded - failed,
         events=events,
         tool_events=blocks,
+        search_calls=len(searched),
     )
 
 
-def _collect(event, requested: dict, results: dict) -> int:
+def _record_read(node: dict, requested: dict) -> None:
+    """Remember the path one `Read` block was issued for, under its call id.
+
+    Lifted out of `_collect` only to keep the walk's nesting readable; the
+    guards are the walk's own, which accepts any shape and asserts nothing
+    about the envelope.
+    """
+    call = node.get("id")
+    target = node.get("input")
+    if not (isinstance(call, str) and call and isinstance(target, dict)):
+        return
+    path = target.get("file_path")
+    if isinstance(path, str) and path:
+        requested[call] = path
+
+
+def _collect(event, requested: dict, results: dict, searched: set) -> int:
     """Record this event's `Read` calls and every tool result it carries.
 
     Walks the whole object rather than keying off `type`/`message.content`:
@@ -354,10 +431,16 @@ def _collect(event, requested: dict, results: dict) -> int:
     Calls and results are accumulated into the SAME two maps across every
     line, because a result arrives on a later line than the call it answers.
 
-    Returns how many blocks of a type this program knows were in the event,
-    counting every tool name rather than only `Read`. The caller needs that
-    to tell a run which opened nothing from a transcript whose envelope it
+    Returns how many blocks of a type this program knows were in the
+    event. It counts every tool name rather than only `Read`, and tells a
+    run which opened nothing from a transcript whose envelope this program
     cannot read: in the second, finding no `Read` proves nothing at all.
+
+    `searched` accumulates `tool_use` CALL IDS across the whole transcript,
+    never their results and never a per-event tally: a call the model issued
+    is what shows it went looking, crediting the result too would double
+    every search, and a set is what keeps one call reachable twice from
+    inflating the number the gate acts on. Same keying as `requested`.
     """
     found = 0
     stack = [event]
@@ -368,12 +451,18 @@ def _collect(event, requested: dict, results: dict) -> int:
             if kind in TOOL_BLOCKS:
                 found += 1
             if kind == "tool_use" and node.get("name") == "Read":
+                _record_read(node, requested)
+            elif kind == "tool_use" and node.get("name") in SEARCH_TOOLS:
+                # BY CALL ID, as `requested` keys reads: this walk pops
+                # every nested value, so one call reachable twice would
+                # otherwise inflate the number the gate acts on. Every
+                # `tool_use` this envelope emits carries an id, so the
+                # fallback below is for a shape we have not seen and
+                # deduplicates nothing -- `object()` rather than
+                # `id(node)` only because the set outlives the event and a
+                # freed node's address can be reused.
                 call = node.get("id")
-                target = node.get("input")
-                if isinstance(call, str) and call and isinstance(target, dict):
-                    path = target.get("file_path")
-                    if isinstance(path, str) and path:
-                        requested[call] = path
+                searched.add(call if isinstance(call, str) and call else object())
             elif kind == "tool_result":
                 call = node.get("tool_use_id")
                 if isinstance(call, str) and call:
@@ -658,6 +747,20 @@ class Tally(NamedTuple):
     supply_measured: bool = False
 
 
+def calls_measured(reads: Reads) -> bool:
+    """Whether the two CALL counts are measurements rather than the token.
+
+    ONE PREDICATE, ONE SPELLING. `write_counts` withheld on
+    `degraded == NO_ENVELOPE or not reads.events` and `report_reads` on
+    `not reads.tool_events`; the two are equivalent only because
+    `unmeasured_reason` returns NO_ENVELOPE exactly when there are events
+    and no tool block. Kept apart, a change there would silently let the
+    job log and the marker disagree about whether a zero was measured --
+    the defect this module exists to prevent, one layer down.
+    """
+    return bool(reads.tool_events)
+
+
 def unmeasured_reason(reads: Reads, seen: Seen) -> str:
     """Why no row's state is known, or "" when it is.
 
@@ -749,8 +852,8 @@ def parse_args(argv: list) -> tuple:
     return args, options
 
 
-def write_counts(path: str, tallies: Tally) -> None:
-    """The four counts the workflow reads, and nothing else.
+def write_counts(path: str, tallies: Tally, reads: Reads) -> None:
+    """The counts the workflow reads, and nothing else.
 
     COUNTS ONLY. A path here is an environment-injection vector and these
     paths are author-chosen; the list goes to --missed-file.
@@ -763,6 +866,16 @@ def write_counts(path: str, tallies: Tally) -> None:
     manifest, not from the transcript, so no failure of the stream can make
     them unknown. They are omitted entirely when no ledger was given, rather
     than written as `0 of 0`, which would assert that no row had a patch.
+
+    THE CALL COUNTS FOLLOW `degraded`, NOT `unmeasured`, and the two differ
+    on exactly the runs that matter here. `unmeasured` is withheld where no
+    row depended on the transcript -- every patch supplied, which is most
+    pull requests -- and the call counts are still a real observation
+    there. What they cannot survive is NO_ENVELOPE: a transcript holding no
+    tool block of any name yields a zero that is not a measurement, and
+    publishing it would read as "this reviewer did nothing" over an
+    instrument that had stopped working. NO_MATCH leaves them alone; it is
+    a failure to match read PATHS, and the calls were still counted.
     """
     covered, uncovered, exempt = tallies.covered, tallies.uncovered, tallies.exempt
     if tallies.unmeasured:
@@ -785,6 +898,12 @@ def write_counts(path: str, tallies: Tally) -> None:
             handle.writelines(
                 f"{key}={value}\n" for key, value in zip(SUPPLY_KEYS, supply)
             )
+        calls: tuple = (
+            (reads.issued, reads.search_calls)
+            if calls_measured(reads)
+            else (UNMEASURED, UNMEASURED)
+        )
+        handle.writelines(f"{key}={value}\n" for key, value in zip(CALL_KEYS, calls))
 
 
 def write_missed(path: str, uncovered: list) -> None:
@@ -856,12 +975,28 @@ def report_reads(reads: Reads, seen: Seen, workspace: str) -> None:
 
     Its own function so `report` stays inside the branch limit; nothing
     here depends on the manifest.
+
+    BOTH CALL LINES CARRY THE SAME TOKEN THE ENV FILE DOES. They printed
+    flat zeroes on runs whose marker correctly said `unmeasured`, so
+    whoever went to the job log to diagnose one found numbers
+    contradicting it. Only `issued` is withheld on the read line: the
+    breakdown after it divides a population that is empty either way.
     """
+    issued = reads.issued if calls_measured(reads) else UNMEASURED
     print(
-        f"Read calls: {reads.issued} issued, {reads.succeeded} returned a"
+        f"Read calls: {issued} issued, {reads.succeeded} returned a"
         f" file, {reads.failed} returned nothing or errored,"
         f" {reads.unmatched} with no result recorded."
     )
+    searched = reads.search_calls if calls_measured(reads) else UNMEASURED
+    print(f"Search calls: {searched} issued (Grep).")
+    if not reads.events:
+        # `unmeasured_reason` names the OTHER cause and says nothing about
+        # this one, so without this the token above has no explanation.
+        print(
+            "::warning::the transcript yielded no parsed event, so neither"
+            " call count is a measurement"
+        )
     print(f"Distinct paths attempted: {len(reads.attempted)}")
     if reads.unmatched:
         print(
@@ -971,6 +1106,7 @@ def main(argv: list) -> int:
             unmatched=0,
             events=0,
             tool_events=0,
+            search_calls=0,
         )
 
     workspace = options["--workspace"] or ""
@@ -993,7 +1129,7 @@ def main(argv: list) -> int:
     report(reads, seen, workspace, tallies)
 
     if env_file:
-        write_counts(env_file, tallies)
+        write_counts(env_file, tallies, reads)
 
     if missed_file and not tallies.unmeasured:
         write_missed(missed_file, tallies.uncovered)

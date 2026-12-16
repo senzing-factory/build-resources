@@ -152,6 +152,22 @@ Still **write nothing of the kind among your findings**, where any such line
 is dropped before posting and counted against this review. `notes` is the
 channel.
 
+**A note that says something is NOT there is a claim you cannot make from the
+patches.** The workflow counts, from the transcript, every `Grep` call this
+run made — a `Glob` or `review-git` call is not one of them — writes it to
+the job log, publishes it beside your notes on a clean verdict, and fails the
+coverage check on a repository that enforces it when the count is zero. So a
+note claiming absence beyond the patches in front of you — no other caller,
+nothing else references it, nowhere in the repository — needs the search
+behind it. Three measured reviews made no tool call at all and published
+exactly such claims; one was false. The remedy is the search, not the
+wording: run the `Grep`, then write what it returned.
+
+**The check does not read your notes.** It fails a run that made no search
+call at all, whether or not that run claimed anything was absent — a review
+that looked nowhere has no ground for the absence it did not think to
+mention either.
+
 ## What must be true outside this change
 
 One more array in the same tool call, `prerequisites`, and it is **required**.
@@ -328,11 +344,21 @@ them and runs check 1 above as a plain `grep` instead — so this lane now sees
 only the human-authored pin changes, measured at 4.7% of human PRs.
 
 **Lane B — ordinary change, 2000 changed lines or fewer after exclusions.** Full
-defect hunt, per the next section.
+defect hunt, per the next section, **and Lane A check 1 applies here too — the
+tree-wide search**: at least one `Grep` over the tree (path = `.`) is required
+in this lane before you report — for an identifier, constant, path or
+version string the patches REMOVE or RENAME, which is where a surviving
+reference hides; on a change that removes nothing, for a name it ADDS, which
+is how a colliding definition elsewhere in the tree is found — and a second
+for anything you are about to conclude is NOT there. The patches show you
+what changed and never what did not, so a rename that left one call site
+behind, a constant still referenced from a second manifest, a version string
+surviving in a README — none of them is visible from the patches alone, in
+this lane any more than in Lane A.
 
 **Lane C — more than 2000 changed lines after exclusions.** The **same full
-defect hunt as Lane B**, per the next section. Size changes the ORDER you work
-in; it never changes whether a file is reviewed.
+defect hunt as Lane B**, the same tree-wide search, per the next section. Size
+changes the ORDER you work in; it never changes whether a file is reviewed.
 
 **NEITHER LANE B NOR LANE C LICENSES A SHORT REVIEW.** The defects are in the
 files that carry behavior, so a review that did not read their patches has not

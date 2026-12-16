@@ -49,7 +49,13 @@ docker run --rm \
     the run's own `stream-json` transcript rather than from anything the
     model says about itself. Supply is bookkeeping about our own work and
     the model cannot game it; a read count is evidence about the model and
-    it can
+    it can. A third number, `searches=`, counts the `Grep` calls the same
+    transcript records -- neither `Glob` nor `review-git`, because the
+    prompt forbids the first's tree-wide form and mandates the second, so
+    either would clear the gate without a search. It is what separates
+    `read=0/0 searches=0`, a reviewer that made no tool call at all, from
+    `read=0/0 searches=4`, one that searched the tree and had nothing left
+    to fetch -- states that rendered identically
   - `review_output.py` turns the model's schema-validated findings into the
     comment body, rejecting filler -- padding whose citation does not resolve
     at the base ref, blindness dressed as a finding, a finding whose own text

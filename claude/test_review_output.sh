@@ -287,9 +287,9 @@ check "the downgrade is counted" \
 check "the header counts what survived, not what was submitted" \
   '1' "$(grep -c '^\*\*3 findings in the 3 of 4 files left to fetch opened\*\* — 2 blockers, 1 risk\.$' "$BODY")"
 check "the marker is written from the measurement" \
-  '1' "$(grep -c '^<!-- claude-review v5 lane=B findings=3 blockers=2 findings_withheld=3 supplied=[0-9]*/[0-9]* truncated=[0-9]* read=3/4 head=abc -->$' "$BODY")"
+  '1' "$(grep -c '^<!-- claude-review v6 lane=B findings=3 blockers=2 findings_withheld=3 supplied=[0-9]*/[0-9]* truncated=[0-9]* read=3/4 searches=[0-9a-z]* head=abc -->$' "$BODY")"
 check "exactly one marker reaches the comment" \
-  '1' "$(grep -c 'claude-review v5' "$BODY")"
+  '1' "$(grep -c 'claude-review v6' "$BODY")"
 # `supplied=` IS ABOUT FILES AND `findings_withheld=` IS ABOUT FINDINGS, and
 # the marker now says which is which. Read beside `read=R/T` it answers the
 # question the old marker could not: was the reviewer not given the change,
@@ -386,9 +386,42 @@ check "and the manifest count is absent from it as well" \
 # `supplied=` kept its name and changed population, which is the change a
 # reader parsing the marker would not notice.
 check "the marker declares the new schema" \
-  '1' "$(grep -c '^<!-- claude-review v5 ' "$REPO/body_supply.md")"
+  '1' "$(grep -c '^<!-- claude-review v6 ' "$REPO/body_supply.md")"
 check "and no v4 marker survives anywhere in it" \
   '0' "$(grep -c 'claude-review v4' "$REPO/body_supply.md" || true)"
+
+# ISSUE #403, PART 1. `searches=N` IS WHAT STOPS `read=0/0` MEANING TWO
+# THINGS: a reviewer that searched the tree and had nothing left to fetch,
+# and one that made no tool call at all. Three reviews published tree-wide
+# absence claims from the second state and the marker could not tell them
+# apart. It is also what the workflow's coverage gate reads, so a zero here
+# is a CLAIM and not a default -- see `measured_flag`.
+: > "$REPO/m_search.env"
+orun main.json body_search.md m_search.env --search-calls 4 > /dev/null
+check "the marker publishes the search count the workflow measured" \
+  '1' "$(grep -c ' searches=4 head=abc ' "$REPO/body_search.md")"
+: > "$REPO/m_search0.env"
+orun main.json body_search0.md m_search0.env --search-calls 0 > /dev/null
+check "a measured zero is published as a zero" \
+  '1' "$(grep -c ' searches=0 head=abc ' "$REPO/body_search0.md")"
+# THE THREE WAYS NOTHING WAS MEASURED, and none of them may spell the zero
+# the gate acts on: the transcript's envelope could not be read, the value
+# was garbled, or the caller never named the flag at all.
+: > "$REPO/m_search_unmeasured.env"
+orun main.json body_search_unmeasured.md m_search_unmeasured.env \
+  --search-calls unmeasured > /dev/null
+check "an unreadable transcript publishes the token, not a zero" \
+  '1' "$(grep -c ' searches=unmeasured head=abc ' "$REPO/body_search_unmeasured.md")"
+: > "$REPO/m_search_bad.env"
+BAD_SEARCH_LOG=$(orun main.json body_search_bad.md m_search_bad.env \
+  --search-calls -1 2>&1 > /dev/null)
+check "a garbled search count publishes the token too" \
+  '1' "$(grep -c ' searches=unmeasured head=abc ' "$REPO/body_search_bad.md")"
+check "and it says why on stderr" \
+  '1' "$(printf '%s\n' "$BAD_SEARCH_LOG" \
+    | grep -c -- '--search-calls must be a non-negative integer')"
+check "and a caller that never named the flag measured nothing either" \
+  '1' "$(grep -c ' searches=unmeasured head=abc ' "$REPO/body_supply.md")"
 
 # $GITHUB_ENV DISCIPLINE. Every metric is a number -- REVIEW_PREV_FINDINGS is
 # -1 when there is no previous comment, hence the sign. A path or a line of
@@ -908,7 +941,7 @@ orun n4.json n4.md m_n4.env > /dev/null
 check "a note carrying the state marker cannot reach the body" \
   '0' "$(grep -c 'deadbeefcafe' "$REPO/n4.md" || true)"
 check "and the body still holds exactly one marker" \
-  '1' "$(grep -c '^<!-- claude-review v5 ' "$REPO/n4.md")"
+  '1' "$(grep -c '^<!-- claude-review v6 ' "$REPO/n4.md")"
 check "and the marker it holds is this run's" \
   '1' "$(grep -c 'findings=0 blockers=0 findings_withheld=0' "$REPO/n4.md")"
 # EVERY CHARACTER THE NOTE WOULD HAVE SPENT AS MARKDOWN IS INERT. An exact
@@ -1217,7 +1250,7 @@ check "with no refusal among them" \
   '0' "$(metric_of "$REPO/m_n6.env" REVIEW_NOTES_REFUSED)"
 # The marker refusal is independent of all of this and must survive it.
 check "and the body still holds exactly one state marker" \
-  '1' "$(grep -c '^<!-- claude-review v5 ' "$REPO/n6.md")"
+  '1' "$(grep -c '^<!-- claude-review v6 ' "$REPO/n6.md")"
 
 # N7. THE SCHEMA AND THIS PROGRAM MUST AGREE ABOUT THE EVIDENCE, the same
 # way they already do about a message and a path. `notes` being REQUIRED is
@@ -1448,7 +1481,7 @@ orun p7.json p7.md m_p7.env > /dev/null
 check "a prerequisite carrying the state marker cannot reach the body" \
   '0' "$(grep -c 'deadbeefcafe' "$REPO/p7.md" || true)"
 check "and the body still holds exactly one marker" \
-  '1' "$(grep -c '^<!-- claude-review v5 ' "$REPO/p7.md")"
+  '1' "$(grep -c '^<!-- claude-review v6 ' "$REPO/p7.md")"
 check "and the markdown in the one beside it is inert" \
   '1' "$(grep -cxF -- '🔑 the IAM role needs s3:GetObject on the \*\*bucket\*\* named in deploy\.yaml' \
     "$REPO/p7.md")"
@@ -1609,7 +1642,7 @@ check "the forged bullet does not become a bullet" '2' "$A8_BULLETS"
 check "the header counts exactly the bullets in the body" \
   "$A8_BULLETS" "$(sed -n 's/^\*\*\([0-9]*\) finding.*/\1/p' "$REPO/a8.md")"
 check "the marker counts exactly the bullets in the body" \
-  "$A8_BULLETS" "$(sed -n 's/.*claude-review v5 [^>]*findings=\([0-9]*\) .*/\1/p' "$REPO/a8.md")"
+  "$A8_BULLETS" "$(sed -n 's/.*claude-review v6 [^>]*findings=\([0-9]*\) .*/\1/p' "$REPO/a8.md")"
 check "and REVIEW_FINDINGS agrees with both" \
   "$A8_BULLETS" "$(metric_of "$REPO/m_a8.env" REVIEW_FINDINGS)"
 check "the forged bullet survives as text inside the real one" \
@@ -1644,7 +1677,7 @@ check "findings_withheld= in the marker covers the refusals" \
 check "the body carries exactly one claude-review marker" \
   '1' "$(grep -c '<!-- claude-review' "$REPO/mixed.md")"
 check "and it is the last non-empty line, where previous_stats looks" \
-  '1' "$(grep -v '^$' "$REPO/mixed.md" | tail -1 | grep -c '^<!-- claude-review v5 ')"
+  '1' "$(grep -v '^$' "$REPO/mixed.md" | tail -1 | grep -c '^<!-- claude-review v6 ')"
 
 # ---------------------------------------------------------------------------
 # B -- LENGTH. The schema declares these bounds and this program witnesses
@@ -2127,7 +2160,7 @@ check "and it is annotated as a warning" \
 check "the outcome is distinguishable from clean" \
   '1' "$(metric_of "$REPO/m_absent.env" REVIEW_NO_VERDICT)"
 check "a run that read no verdict still produces a comment with a marker" \
-  '1' "$(grep -c 'claude-review v5' "$REPO/absent.md")"
+  '1' "$(grep -c 'claude-review v6' "$REPO/absent.md")"
 
 # The three other ways the file can carry nothing adjudicable. Each must
 # reach the same verdict, because each means the same thing.
@@ -2308,7 +2341,7 @@ check "the comment is inside the body limit" \
 check "the header counts only the findings the comment carries" \
   "$TRIM_LINES" "$(sed -n 's/^\*\*\([0-9]*\) finding.*/\1/p' "$REPO/trim.md")"
 check "the marker counts only the findings the comment carries" \
-  "$TRIM_LINES" "$(sed -n 's/.*claude-review v5 [^>]*findings=\([0-9]*\) .*/\1/p' "$REPO/trim.md")"
+  "$TRIM_LINES" "$(sed -n 's/.*claude-review v6 [^>]*findings=\([0-9]*\) .*/\1/p' "$REPO/trim.md")"
 check "REVIEW_FINDINGS is the post-trim number too" \
   "$TRIM_LINES" "$(metric_of "$REPO/m_fat.env" REVIEW_FINDINGS)"
 check "and everything withheld is counted, cap and budget together" \
@@ -2947,6 +2980,57 @@ check "the clean verdict carries the tick" \
 # A clean verdict is not a finding, so it must not carry a severity marker.
 check "and no severity marker" \
   '0' "$(grep -cE '❌|⚠' "$REPO/clean.md")"
+
+# ISSUE #403, PART 3. THE SEARCH COUNT MUST BE VISIBLE WHERE THE NOTES ARE
+# READ. `searches=N` was published only inside the HTML state marker, which
+# GitHub does not render, so the one measurement separating a grounded note
+# from a guessed one reached nobody -- and under `warn`, the default on every
+# consumer, that was the whole of the change's effect on the pull request.
+jf s0.json '{"findings":[]}' "$(jarr "${N_THREE[@]}")"
+: > "$REPO/m_s0.env"
+orun s0.json s0.md m_s0.env --search-calls 0 > /dev/null
+check "a clean verdict that searched nothing says so where the notes are" \
+  '1' "$(grep -cE '^_No .Grep. call was recorded on this run\._$' "$REPO/s0.md")"
+check "and it sits under the notes heading, not elsewhere" \
+  '1' "$(sed -n '/^\*\*Checked and found sound\*\*$/,/^<!-- claude-review/p' "$REPO/s0.md" \
+    | grep -c '^_No .Grep. call was recorded')"
+
+# THE POSITIVE COUNT RENDERS TOO. If only the zero spoke, a reader would have
+# to know the convention to read silence as evidence, which is the state this
+# replaces rather than the one it creates.
+: > "$REPO/m_s3.env"
+orun s0.json s3.md m_s3.env --search-calls 3 > /dev/null
+check "and a run that searched publishes how many times" \
+  '1' "$(grep -cE '^_.Grep. calls recorded on this run: 3 ' "$REPO/s3.md")"
+# AND SAYS WHAT THE NUMBER IS NOT. It renders directly beneath the notes,
+# where a bare count reads as corroborating them; it binds to no note and
+# sees no pattern, so the caveat is what stops the placement asserting.
+check "and says what the count does not say" \
+  '1' "$(grep -c 'the count does not say what was searched for' "$REPO/s3.md")"
+: > "$REPO/m_s1.env"
+orun s0.json s1.md m_s1.env --search-calls 1 > /dev/null
+check "a single call needs no special case" \
+  '1' "$(grep -cE '^_.Grep. calls recorded on this run: 1 ' "$REPO/s1.md")"
+
+# AND `unmeasured` SAYS NOTHING. The envelope failed, so whether the run
+# searched is unknown; a sentence either way would be an assertion this
+# program is not entitled to make. Same rule as `prerequisites` rendering
+# nothing for an empty array.
+: > "$REPO/m_su.env"
+orun s0.json su.md m_su.env --search-calls unmeasured > /dev/null
+check "an unmeasured search count publishes no sentence at all" \
+  '0' "$(grep -c '^_No .Grep. call\|^_.Grep. calls recorded' "$REPO/su.md" || true)"
+check "and neither does a caller that never named the flag" \
+  '0' "$(grep -c '^_No .Grep. call\|^_.Grep. calls recorded' "$REPO/n1.md" || true)"
+
+# AND IT NEVER STANDS ALONE. `fit_notes` can empty `shown` to fit the body
+# budget; a sentence qualifying "any absence asserted above" would then head
+# a "Checked and found sound" section with nothing above it, which is the
+# self-contradiction this section was changed to stop rendering.
+check "the search sentence does not create a section with no notes in it" \
+  'None' "$(cd "$HERE" && python3 -c 'import review_output; print(review_output.notes_section([], 0, 0, "0"))')"
+check "and a withheld-notes tail still renders without it" \
+  '1' "$(cd "$HERE" && python3 -c 'import review_output; print(0 if review_output.search_note("0") in review_output.notes_section([], 2, 0, "0")[1] else 1)')"
 
 if [ "$FAILED" -eq 0 ]; then
   echo "all review_output.py tests passed"

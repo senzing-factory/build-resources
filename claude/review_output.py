@@ -6,6 +6,7 @@
                      [--previous <file>] [--metrics <file>]
                      [--head <sha>] [--lane <A|B|C>]
                      [--coverage-read N] [--coverage-total N]
+                     [--search-calls N]
                      [--supply-supplied N] [--supply-total N]
                      [--summary <text>] [--restored "<paths>"]
 
@@ -175,6 +176,7 @@ USAGE = (
     "                        [--previous <file>] [--metrics <file>]\n"
     "                        [--head <sha>] [--lane <A|B|C>]\n"
     "                        [--coverage-read N] [--coverage-total N]\n"
+    "                        [--search-calls N]\n"
     "                        [--supply-supplied N] [--supply-total N]\n"
     '                        [--summary <text>] [--restored "<paths>"]'
 )
@@ -685,6 +687,7 @@ FLAGS = (
     "--lane",
     "--coverage-read",
     "--coverage-total",
+    "--search-calls",
     "--supply-supplied",
     "--supply-total",
     "--truncated",
@@ -717,6 +720,28 @@ def counter_flag(argv: list, name: str) -> str:
     return "0"
 
 
+def measured_flag(argv: list, name: str) -> str:
+    """A non-negative integer, or the `unmeasured` token, from `--name`.
+
+    `counter_flag`'s rule for a field whose zero is a CLAIM. `searches=0`
+    says the reviewer went looking no times, which is the state the
+    workflow's coverage gate fails a `fail` repository on, so a garbled or
+    absent value must not spell it. The fallback here is the token, which
+    asserts nothing.
+    """
+    value = _flag(argv, name, NOT_GIVEN)
+    if value == NOT_GIVEN:
+        return review_coverage.UNMEASURED
+    if value.isdigit() or value == review_coverage.UNMEASURED:
+        return value
+    print(
+        f"{name} must be a non-negative integer or"
+        f" {review_coverage.UNMEASURED!r}, got {value!r}",
+        file=sys.stderr,
+    )
+    return review_coverage.UNMEASURED
+
+
 def manifest_rows(path: str) -> dict:
     """{repo path: (status, patch token)} from the manifest."""
     return {row[1]: (row[0], row[2]) for row in review_io.read_manifest(path)}
@@ -728,7 +753,7 @@ def supply_counts(rows: dict, restored: tuple) -> tuple:
     FOR A CALLER THAT DOES NOT NAME `--supply-total` AT ALL, and nothing
     else: it answers the pre-inlining question of how much of the change a
     patch was WRITTEN for, over openable rows, which is neither of the two
-    quantities the v5 marker's `supplied=` names. See `supply_pair`.
+    quantities the marker's `supplied=` names. See `supply_pair`.
 
     `review_coverage.openable` is IMPORTED rather than restated, so the two
     numbers cannot drift apart. Both come from the manifest this run was
@@ -760,7 +785,7 @@ def supply_pair(argv: list, rows: dict, restored: tuple) -> tuple:
     answers a different population -- patches written to disk over openable
     rows -- so falling back there rendered `supplied=5/5` on a comment whose
     own section row said "4 of 5", two numbers called supplied disagreeing,
-    which is what the v5 token exists to prevent. Unknown is reported as the
+    which is what the token exists to prevent. Unknown is reported as the
     token, the same way `read=` reports an unmeasured coverage run.
 
     Only a caller that does not name the flag gets the manifest: see
@@ -1351,6 +1376,12 @@ class Tally(NamedTuple):
     supplied: str = "-1"
     rows: str = "-1"
     truncated: str = "0"
+    # A STRING for the same reason as `read`: it can be the `unmeasured`
+    # token, and it is the marker's only record of whether the reviewer
+    # went looking at all. DEFAULTS TO THE TOKEN rather than "0", which is
+    # the value the coverage gate fails on: a construction site that
+    # forgets this field must publish no claim, not the damning one.
+    searches: str = review_coverage.UNMEASURED
     # NOTES THE RUN RECORDED, published or not -- the clean verdict's only
     # evidence, and zero withholds the tick. ~~-1 for "the caller did not
     # say"~~: no construction site produced it. `build` passes a measured
@@ -1709,7 +1740,48 @@ def escape_markdown(text: str) -> str:
     return MD_SPECIALS.sub(r"\\\1", text)
 
 
-def notes_section(shown: list, withheld: int, refused: int):
+def search_note(searches: str) -> str:
+    """What the run searched, said where the notes are READ.
+
+    `searches=N` lived only in the HTML state marker, which GitHub does not
+    render, so the measurement separating a grounded note from a guessed one
+    reached no human reading the pull request.
+
+    THE POSITIVE COUNT RENDERS TOO. With only the zero speaking, silence is
+    the evidence, and a reader has to know the convention to read it.
+
+    IT NAMES THE TOOL AND STOPS. ~~"so any absence asserted above rests on
+    the patches alone"~~ was an inference this program cannot make:
+    `search_note` is handed the search count alone, so it said "patches
+    alone" on reviews whose own headline four lines above reported files
+    opened. ~~"tree-wide"~~ and ~~"of the repository"~~ went the same way --
+    the count cannot see whether a `Grep` asked for `.` or for one path.
+
+    AND THE POSITIVE BRANCH SAYS WHAT IT IS NOT. It renders as the last
+    paragraph under "Checked and found sound", directly beneath the notes,
+    where a reader takes a bare number as corroborating them -- and it
+    cannot corroborate anything: the count binds to no note, sees no
+    pattern, and credits a call that errored. The zero needs no such
+    clause; there is nothing there to over-read.
+
+    IT RENDERS ON A CLEAN VERDICT ONLY, because the notes do. A review that
+    carries findings and asserts absence inside one publishes no sentence
+    beside it; the gate still measures the run. #403 was about `notes`.
+
+    `unmeasured` says nothing: the envelope failed and the run's searching
+    is unknown, which is not a claim this line is entitled to make.
+    """
+    if searches == "0":
+        return "_No `Grep` call was recorded on this run._"
+    if searches.isdigit():
+        return (
+            f"_`Grep` calls recorded on this run: {searches} — the count"
+            " does not say what was searched for._"
+        )
+    return ""
+
+
+def notes_section(shown: list, withheld: int, refused: int, searches: str):
     """The clean verdict's evidence row: what was checked, and what is missing.
 
     ~~AN EMPTY LIST STILL RENDERS~~, under this heading, saying that the
@@ -1751,6 +1823,12 @@ def notes_section(shown: list, withheld: int, refused: int):
     where that filter looks.
     """
     blocks = [f"{CLEAN_MARK} {escape_markdown(note)}" for note in shown]
+    # ONLY BESIDE NOTES: the sentence qualifies the paragraphs above it, and
+    # `fit_notes` can empty `shown` to fit BODY_LIMIT, which would head this
+    # section with a line about nothing checked.
+    evidence = search_note(searches) if shown else ""
+    if evidence:
+        blocks.append(evidence)
     tail = []
     if withheld:
         noun = "note" if withheld == 1 else "notes"
@@ -1776,7 +1854,7 @@ def notes_section(shown: list, withheld: int, refused: int):
     return (NOTES_LABEL, "\n\n".join(blocks), True)
 
 
-def fit_notes(notes: list, refused: int, kept: list, sections: list, render) -> tuple:
+def fit_notes(notes: list, counts: dict, kept: list, sections: list, render) -> tuple:
     """(body, the notes it carries), trimmed to BODY_LIMIT. Clean verdicts only.
 
     THE SAME SHAPE AS `assemble`, and for the same reason: what a section
@@ -1812,7 +1890,12 @@ def fit_notes(notes: list, refused: int, kept: list, sections: list, render) -> 
             break
         shown.append(note)
     while True:
-        row = notes_section(shown, len(notes) - len(shown), refused)
+        row = notes_section(
+            shown,
+            len(notes) - len(shown),
+            counts["note_refused"],
+            counts["searches"],
+        )
         rows = sections + ([row] if row else [])
         body = compose(kept, rows, render)
         if len(body) <= BODY_LIMIT or not shown:
@@ -1878,10 +1961,25 @@ def marker(lane: str, tally: Tally, head: str) -> str:
     `read=0/0` then means "not measured", never "nothing was openable". The
     lane letter says which.
 
-    **v5, NOT v4.** The token tracks the FIELD SET *and what a field
+    `searches=N` IS WHAT STOPS `read=0/0` MEANING TWO THINGS. It counts the
+    `Grep` calls the transcript recorded -- never `Glob` or `review-git`,
+    for the reasons `review_coverage.SEARCH_TOOLS` records -- which no
+    row is ever credited for, so `read=0/0 searches=0` is a reviewer that
+    made no tool call at all and `read=0/0 searches=4` is one that searched
+    the tree and had nothing left to fetch. Those rendered identically
+    until issue #403, and three reviews published tree-wide absence claims
+    from the first state. `searches=unmeasured` is the envelope failure,
+    never a zero.
+
+    **v6, NOT v5.** The token tracks the FIELD SET *and what a field
     counts*: `supplied=` kept its name and changed population, which is the
     worse kind of change because a reader who parses it will not notice.
-    `lane=T` omits `findings=` so it can never be read as a baseline.
+    `lane=T` omits `findings=` so it can never be read as a baseline. The
+    three parsers of this marker all match the version NUMERICALLY --
+    `previous_stats` on `claude-review v` plus digits, the two jq filters
+    on `claude-review v[0-9]+ ` and `claude-review v[0-9]+ lane=[ABC] ` --
+    so a bump costs nothing, and `searches=` sits after `read=` because
+    the baseline filter requires `lane=` to follow the version directly.
 
     `truncated=N` IS WHAT STOPS `supplied=` BECOMING THE NEXT LIE. A
     truncated patch is supplied, so thirty files all cut back to their first
@@ -1893,11 +1991,12 @@ def marker(lane: str, tally: Tally, head: str) -> str:
     # second field whose name ENDS in that literal would be captured
     # instead. The regex is anchored now; the name still avoids the trap.
     return (
-        f"<!-- claude-review v5 lane={lane} findings={len(tally.shown)}"
+        f"<!-- claude-review v6 lane={lane} findings={len(tally.shown)}"
         f" blockers={blockers} findings_withheld={tally.recorded + tally.space}"
         f" supplied={tally.supplied}/{tally.rows}"
         f" truncated={tally.truncated}"
-        f" read={tally.read}/{tally.total} head={head} -->"
+        f" read={tally.read}/{tally.total} searches={tally.searches}"
+        f" head={head} -->"
     )
 
 
@@ -2030,7 +2129,7 @@ def notes_body(notes: list, counts: dict, kept: list, sections: list, render):
     """
     if kept or dropped_total(counts, DISCLOSED) or counts["no_verdict"]:
         return None
-    body, shown = fit_notes(notes, counts["note_refused"], kept, sections, render)
+    body, shown = fit_notes(notes, counts, kept, sections, render)
     counts["notes"] = len(shown)
     counts["notes_withheld"] = len(notes) - len(shown)
     return body
@@ -2049,6 +2148,10 @@ def build(argv: list, findings: list, counts: dict, sections: list, raw) -> tupl
     `notes_body`, which decides, and the module docstring for why.
     """
     survived = rank(findings)
+    # HOISTED, unlike the flags read inside `render`: `measured_flag` WARNS
+    # on a garbled value, so reading it per render emitted one warning per
+    # trim iteration.
+    searches = measured_flag(argv, "--search-calls")
     # COUNTED BEFORE THE FIRST RENDER, not inside `notes_body`. `assemble`
     # renders the header while deciding what fits, so a count set afterwards
     # reaches the headline of the clean body and not of any other -- and the
@@ -2103,6 +2206,7 @@ def build(argv: list, findings: list, counts: dict, sections: list, raw) -> tupl
             supplied=counts.get("supplied", "-1"),
             rows=counts.get("rows", "-1"),
             truncated=counter_flag(argv, "--truncated"),
+            searches=searches,
             proved=counts["notes_recorded"],
         )
         return (
@@ -2119,6 +2223,10 @@ def build(argv: list, findings: list, counts: dict, sections: list, raw) -> tupl
     counts["space"] = len(survived) - len(kept)
     # `or body` is safe by construction and not a shortcut: `compose` always
     # emits the heading and the marker, so a body is never the empty string.
+    # IN `counts` RATHER THAN A SIXTH PARAMETER, beside `supplied` and
+    # `rows`, which are strings there for the same reason: the dict is
+    # already how a value computed in `build` reaches the renderers.
+    counts["searches"] = searches
     return notes_body(notes, counts, kept, sections, render) or body, kept
 
 
