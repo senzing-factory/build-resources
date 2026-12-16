@@ -946,11 +946,11 @@ printf '%s\n' \
   '{"type":"system","subtype":"init"}' \
   '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b2","name":"Bash","input":{"command":"review-git diff --name-only HEAD^ HEAD"}}]}}' \
   '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b2","content":"go.sum"}]}}' \
-  > "$WORK/gitonly.jsonl"
-: > "$WORK/gitonly_env.txt"
-python3 "$SCRIPT" "$WORK/two_file.tsv" "$WORK/gitonly.jsonl" \
+  > "$WORK/git_only.jsonl"
+: > "$WORK/git_only_env.txt"
+python3 "$SCRIPT" "$WORK/two_file.tsv" "$WORK/git_only.jsonl" \
   --workspace "$W" --supplied "$WORK/ledger_two.tsv" \
-  --github-env "$WORK/gitonly_env.txt" > /dev/null
+  --github-env "$WORK/git_only_env.txt" > /dev/null
 # AND THE COUNT IS BY CALL ID, not by block. `_collect` pops every nested
 # value, and `requested` has always deduplicated reads by id; a raw tally
 # would let one call reachable twice inflate the number the gate acts on.
@@ -972,18 +972,18 @@ check "one call seen twice counts once" \
 printf '%s\n' \
   '{"type":"system","subtype":"init"}' \
   '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"gl1","name":"Glob","input":{"pattern":"src/*.py"}}]}}' \
-  > "$WORK/globonly.jsonl"
-: > "$WORK/globonly_env.txt"
-python3 "$SCRIPT" "$WORK/two_file.tsv" "$WORK/globonly.jsonl" \
+  > "$WORK/glob_only.jsonl"
+: > "$WORK/glob_only_env.txt"
+python3 "$SCRIPT" "$WORK/two_file.tsv" "$WORK/glob_only.jsonl" \
   --workspace "$W" --supplied "$WORK/ledger_two.tsv" \
-  --github-env "$WORK/globonly_env.txt" > /dev/null
+  --github-env "$WORK/glob_only_env.txt" > /dev/null
 check "a Glob alone does not count as a search" \
-  'COVERAGE_SEARCH_CALLS=0' "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/globonly_env.txt")"
+  'COVERAGE_SEARCH_CALLS=0' "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/glob_only_env.txt")"
 
 check "the lockfile check alone does not count as a search" \
-  'COVERAGE_SEARCH_CALLS=0' "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/gitonly_env.txt")"
+  'COVERAGE_SEARCH_CALLS=0' "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/git_only_env.txt")"
 check "and it is a measured zero, not the token" \
-  '0' "$(grep -c 'COVERAGE_SEARCH_CALLS=unmeasured' "$WORK/gitonly_env.txt" || true)"
+  '0' "$(grep -c 'COVERAGE_SEARCH_CALLS=unmeasured' "$WORK/git_only_env.txt" || true)"
 
 # THE RUN THE ISSUE MEASURED: the envelope is legible, the model simply
 # never went looking. That zero is a measurement and must not be the token
@@ -1016,32 +1016,32 @@ check "and the envelope is legible, so neither is withheld" \
 : > "$WORK/empty.jsonl"
 printf 'not json at all\n{\n' > "$WORK/garbage.jsonl"
 for fixture in "$WORK/absent.jsonl" "$WORK/empty.jsonl" "$WORK/garbage.jsonl"; do
-  : > "$WORK/noevents_env.txt"
+  : > "$WORK/no_events_env.txt"
   python3 "$SCRIPT" "$WORK/two_file.tsv" "$fixture" \
     --workspace "$W" --supplied "$WORK/ledger_two.tsv" \
-    --github-env "$WORK/noevents_env.txt" > /dev/null 2>&1 || true
+    --github-env "$WORK/no_events_env.txt" > /dev/null 2>&1 || true
   check "no parsed event withholds the search count ($(basename "$fixture"))" \
     'COVERAGE_SEARCH_CALLS=unmeasured' \
-    "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/noevents_env.txt")"
+    "$(grep '^COVERAGE_SEARCH_CALLS=' "$WORK/no_events_env.txt")"
   check "and the read call count with it ($(basename "$fixture"))" \
     'COVERAGE_READ_CALLS=unmeasured' \
-    "$(grep '^COVERAGE_READ_CALLS=' "$WORK/noevents_env.txt")"
+    "$(grep '^COVERAGE_READ_CALLS=' "$WORK/no_events_env.txt")"
 done
 
 # AND THE JOB LOG SAYS THE SAME THING. It printed a flat `Search calls: 0`
 # beside a marker reading `unmeasured`, with no warning in this state --
 # so whoever went to the log to diagnose one found a number contradicting
 # it. The log is where that diagnosis starts.
-: > "$WORK/noevents_env.txt"
+: > "$WORK/no_events_env.txt"
 python3 "$SCRIPT" "$WORK/two_file.tsv" "$WORK/absent.jsonl" \
   --workspace "$W" --supplied "$WORK/ledger_two.tsv" \
-  --github-env "$WORK/noevents_env.txt" > "$WORK/noevents.log" 2>&1 || true
+  --github-env "$WORK/no_events_env.txt" > "$WORK/no_events.log" 2>&1 || true
 check "the job log withholds the read call count too" \
-  '1' "$(grep -c '^Read calls: unmeasured issued' "$WORK/noevents.log")"
+  '1' "$(grep -c '^Read calls: unmeasured issued' "$WORK/no_events.log")"
 check "the job log withholds the search count too" \
-  '1' "$(grep -c '^Search calls: unmeasured issued' "$WORK/noevents.log")"
+  '1' "$(grep -c '^Search calls: unmeasured issued' "$WORK/no_events.log")"
 check "and says why, since no other warning covers this cause" \
-  '1' "$(grep -c 'no parsed event, so neither' "$WORK/noevents.log")"
+  '1' "$(grep -c 'no parsed event, so neither' "$WORK/no_events.log")"
 check "a measured run still prints its number" \
   '1' "$(grep -c '^Search calls: 1 issued' "$WORK/searched.log")"
 

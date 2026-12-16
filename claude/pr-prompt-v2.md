@@ -353,7 +353,7 @@ is how a colliding definition elsewhere in the tree is found — and a second
 for anything you are about to conclude is NOT there. The patches show you
 what changed and never what did not, so a rename that left one call site
 behind, a constant still referenced from a second manifest, a version string
-surviving in a README — none of them is visible from the patches alone, in
+surviving in a `README` — none of them is visible from the patches alone, in
 this lane any more than in Lane A.
 
 **Lane C — more than 2000 changed lines after exclusions.** The **same full
