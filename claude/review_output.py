@@ -3,7 +3,7 @@
 
     review_output.py --findings <file> --manifest <file> --base <rev>
                      --out <file> [--sections <file>]
-                     [--previous <file>] [--metrics <file>]
+                     [--metrics <file>]
                      [--head <sha>] [--lane <A|B|C>]
                      [--coverage-read N] [--coverage-total N]
                      [--search-calls N]
@@ -58,9 +58,10 @@ is a rejection with a count rather than a request:
  11. AN ANCHOR THAT CANNOT BE CHECKED IS NOT ONE THAT FAILED -- `--restored`.
  12. THE MODEL MAY NOT WRITE THE COMMENT'S STRUCTURE. A message and a path
      are rendered into a markdown bullet and an inline code span, and the
-     body carries a state marker that later runs parse. Text that can forge
-     any of those is collapsed or refused -- see `build_verdict`, and
-     `previous_stats`, which reads the LAST marker for the same reason.
+     body carries a state marker. Text that can forge one is collapsed or
+     refused -- see `build_verdict`. A finding's message is interpolated
+     raw, and GitHub renders an HTML comment as nothing, so one carrying
+     `<!--` hides text from every reader.
  13. THE COMMIT UNDER REVIEW IS RENDERED, NOT ONLY MARKED -- see `anchor`.
      The only thing tying a review to a commit used to be an invisible HTML
      comment. The posted comment's own timestamp says when it was written,
@@ -173,7 +174,7 @@ import review_io
 USAGE = (
     "usage: review_output.py --findings <file> --manifest <file> --base <rev>\n"
     "                        --out <file> [--sections <file>]\n"
-    "                        [--previous <file>] [--metrics <file>]\n"
+    "                        [--metrics <file>]\n"
     "                        [--head <sha>] [--lane <A|B|C>]\n"
     "                        [--coverage-read N] [--coverage-total N]\n"
     "                        [--search-calls N]\n"
@@ -628,11 +629,10 @@ PREREQUISITE_COUNT_LIMIT = 3
 # exists to hold.
 CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-# HTML comment delimiters. The state marker is an HTML comment and
-# `previous_stats` parses it, so a message carrying one can forge the
-# measurement the regression detector compares against. Unlike a newline
-# this has no benign reading in a one-sentence finding, so it refuses the
-# finding rather than being rewritten.
+# HTML comment delimiters. GitHub renders an HTML comment as nothing and a
+# finding's message is interpolated raw, so one carrying `<!--` hides text
+# from every reader. No benign reading in a one-sentence finding, so it
+# refuses the finding rather than being rewritten.
 MARKER_DELIMS = ("<!--", "-->")
 
 # The fence a DISCLOSURE SECTION's text is rendered inside. Named rather than
@@ -681,7 +681,6 @@ FLAGS = (
     "--base",
     "--out",
     "--sections",
-    "--previous",
     "--metrics",
     "--head",
     "--lane",
@@ -704,11 +703,11 @@ NOT_GIVEN = "\x00"
 def counter_flag(argv: list, name: str) -> str:
     """A non-negative integer from `--name`, or "0" having said why.
 
-    THE MARKER IS THE MACHINE-PARSED RECORD and every other number in it is
-    checked before it is written. A malformed value would land verbatim in
-    an HTML comment something later parses as digits, failing as a silently
-    unreadable field rather than an error. Today's one caller guards it
-    upstream, which is a property of that caller, not of this program.
+    THE MARKER IS THE RUN'S ONLY MACHINE-READABLE RECORD and every other
+    number in it is checked before it is written. A malformed value would
+    land verbatim in an HTML comment, failing as a silently unreadable
+    field rather than an error. Today's one caller guards it upstream,
+    which is a property of that caller, not of this program.
 
     Same shape as `review_io.checked_budget`: complain on stderr and fall
     back to the value that means "none" rather than crash a review.
@@ -1075,8 +1074,8 @@ def build_verdict(entry):
       defeat what collapsing already defeats. Counted anyway: that count is
       the evidence that would justify tightening this later.
     * `<!--` OR `-->` IN `message` REFUSES IT. No benign reading in one
-      sentence of prose, and collapsing cannot help -- the marker
-      `previous_stats` reads is an HTML comment, which forges inline.
+      sentence of prose, and collapsing cannot help -- an HTML comment
+      renders as nothing, so it hides what it contains from every reader.
     * A BACKTICK OR CONTROL CHARACTER IN `path` REFUSES IT. The path is
       rendered inside an inline code span, and unlike a message it has no
       prose to preserve: a path that cannot be printed is not an anchor.
@@ -1316,10 +1315,9 @@ def collapse(findings: list) -> int:
 DISCLOSED = ("padding", "blind", "disclaimer", "schema", "unsafe")
 
 # Everything adjudication removed, full stop. The MARKER's number, not the
-# comment's. The marker is an HTML comment -- invisible to every reader and
-# parsed by nothing but `previous_stats`, which reads `findings=` -- so
-# there is no reason for it to lose a fact, and every reason for the one
-# machine-readable record of the run to be complete.
+# comment's. The marker is invisible to every reader and is the run's only
+# machine-readable record, so there is no reason for it to lose a fact and
+# every reason for it to be complete.
 RECORDED = DISCLOSED + ("prose",)
 
 
@@ -1614,13 +1612,12 @@ def clean_items(value, count_limit: int, length_limit: int) -> tuple:
     split between collapsing what has a benign reading and refusing what
     does not:
 
-    * `<!--` OR `-->` REFUSES THE NOTE, exactly `MARKER_DELIMS`, exactly
-      `build_verdict`'s rule. The state marker is an HTML comment and
-      `previous_stats` reads it out of the RAW body with a regex, so a note
-      carrying one forges the measurement the regression detector compares
-      against. Nothing is gained by collapsing it, because the forgery is
-      inline. A FENCE NEVER PROTECTED THIS and could not have: a regex over
-      the raw body does not see one.
+    * `<!--` OR `-->` REFUSES THE NOTE, exactly `MARKER_DELIMS` -- but NOT
+      for `build_verdict`'s reason. A note renders through
+      `escape_markdown`, which covers `<`, `>`, `!` and `-`, so the
+      delimiters arrive as visible escaped text and hide nothing. It is
+      refused because that escaping is the only thing standing between
+      them, which is thin to rest a rule on.
     * ~~A TRIPLE BACKTICK REFUSES THE NOTE, because the section renders
       inside a fence it would close.~~ SUPERSEDED: each note is an escaped
       paragraph, so a backtick is text like any other. The rule cost the
@@ -1806,8 +1803,8 @@ def notes_section(shown: list, withheld: int, refused: int, searches: str):
     not wrap, so a note longer than the reader's column ran off the right
     edge. Each note is now its own PARAGRAPH with its text escaped -- see
     `escape_markdown`. The fence did contain mentions and autolinks; what it
-    never contained is the state marker, which `previous_stats` reads out of
-    the raw body with a regex that cannot see a fence.
+    never contained is the state marker, which the workflow matches in the
+    raw body with a regex that cannot see a fence.
 
     ~~A LIST ITEM~~ was the first form of this and is wrong: GitHub's
     task-list filter runs on the RENDERED item text and ignores backslash
@@ -1925,12 +1922,10 @@ def read_sections(path: str) -> list:
 def marker(lane: str, tally: Tally, head: str) -> str:
     """The state marker. Written HERE, never asked of the model.
 
-    The comment's identity as a piece of STATE -- which run, which head, how
-    much was covered -- and what the workflow matches on when it goes looking
-    for the PREVIOUS REVIEW to measure this run against. ~~The comment to
-    edit~~: nothing is edited, and `lane=` is read as well as the marker
-    itself, because a skip or cancellation notice carries one too and is not
-    a baseline. It was previously the model's last line, where a
+    The comment's identity as a piece of STATE -- which run, which head,
+    how much was covered -- and what REVIEW_COMMENT_JQ matches on so the
+    discussion fetch can drop this reviewer's own comments. It was
+    previously the model's last line, where a
     malformed one was simply unreadable and nothing noticed; `read=` in
     particular is the measurement, so it could never have come from there.
 
@@ -1974,12 +1969,10 @@ def marker(lane: str, tally: Tally, head: str) -> str:
     **v6, NOT v5.** The token tracks the FIELD SET *and what a field
     counts*: `supplied=` kept its name and changed population, which is the
     worse kind of change because a reader who parses it will not notice.
-    `lane=T` omits `findings=` so it can never be read as a baseline. The
-    three parsers of this marker all match the version NUMERICALLY --
-    `previous_stats` on `claude-review v` plus digits, the two jq filters
-    on `claude-review v[0-9]+ ` and `claude-review v[0-9]+ lane=[ABC] ` --
-    so a bump costs nothing, and `searches=` sits after `read=` because
-    the baseline filter requires `lane=` to follow the version directly.
+    `lane=T` omits `findings=` because a cancelled run measured nothing.
+    One parser, REVIEW_COMMENT_JQ, matching the version NUMERICALLY on
+    `claude-review v[0-9]+ `, so a bump costs nothing. It reads no field;
+    the rest are written for whoever reads the raw body.
 
     `truncated=N` IS WHAT STOPS `supplied=` BECOMING THE NEXT LIE. A
     truncated patch is supplied, so thirty files all cut back to their first
@@ -1987,9 +1980,8 @@ def marker(lane: str, tally: Tally, head: str) -> str:
     review of a change mostly not shown.
     """
     blockers = sum(1 for f in tally.shown if f.severity == "BLOCKER")
-    # NOT `findings_...`: `previous_stats` matches `findings=(\d+)` and a
-    # second field whose name ENDS in that literal would be captured
-    # instead. The regex is anchored now; the name still avoids the trap.
+    # NOT `findings_...`: a parser matching `findings=(\d+)` captures a
+    # field whose name ENDS in that literal instead.
     return (
         f"<!-- claude-review v6 lane={lane} findings={len(tally.shown)}"
         f" blockers={blockers} findings_withheld={tally.recorded + tally.space}"
@@ -1998,42 +1990,6 @@ def marker(lane: str, tally: Tally, head: str) -> str:
         f" read={tally.read}/{tally.total} searches={tally.searches}"
         f" head={head} -->"
     )
-
-
-def previous_stats(path: str) -> tuple:
-    """(characters, findings) of the previous review this run is measured against.
-
-    ~~The comment this run is replacing~~ -- nothing is replaced. The
-    workflow appends a new comment per run and hands this the body of the
-    MOST RECENT earlier REVIEW: newest id, and only a `lane=[ABC]` marker,
-    so a skip, error or cancellation notice is never the baseline. See
-    REVIEW_BASELINE_JQ in claude-pull-request-review.yaml.
-
-    THE LAST MARKER WITHIN THAT BODY, NEVER THE FIRST. `compose` writes the marker
-    as the final line of the body, so the real one is always last and anything
-    earlier claiming to be one was put there by something else. With
-    `re.search` the first match won, which let a marker forged in a finding
-    drive the regression detector -- the detector whose whole job is to
-    catch a review that grew while saying less being fed its comparison by
-    the review it is comparing against. `build_verdict` now refuses a
-    message carrying `<!--`, so this is the second of the two; it is kept
-    because it costs one line and because it holds whatever the first lets
-    through.
-    """
-    if not path or not os.path.exists(path):
-        return 0, -1
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        body = handle.read()
-    # THE LOOKBEHIND IS THE FIX, not a position. The greedy
-    # `[^>]*findings=` matched the LAST `findings=`-suffixed field, so a
-    # name like `dropped_findings=` would hand this the wrong integer with
-    # nothing failing. The class covers every separator a field name can
-    # use -- `(?<![\w])` alone still accepted `dropped-findings=` and
-    # `drop.findings=` -- while leaving the field free to MOVE, which an
-    # anchor on `lane=\S+ ` would not. lane=T carries no `findings=` at
-    # all; `found[-1]` handles it.
-    found = re.findall(r"<!-- claude-review v\d+ [^>]*(?<![\w.\-])findings=(\d+)", body)
-    return len(body), int(found[-1]) if found else -1
 
 
 def assemble(findings: list, sections: list, render) -> tuple:
@@ -2608,18 +2564,7 @@ def disclosures(argv: list, counts: dict, prerequisites: list) -> list:
 
 
 def metrics(argv: list, kept: list, counts: dict, size: int) -> int:
-    """Append the numeric metrics, and warn on a longer-but-emptier run."""
-    prev_chars, prev_findings = previous_stats(_flag(argv, "--previous"))
-    regression = int(
-        prev_findings >= 0 and size > prev_chars and len(kept) < prev_findings
-    )
-    if regression:
-        print(
-            f"::warning::this review is longer than the previous one"
-            f" ({size} vs {prev_chars} characters) while reporting fewer"
-            f" findings ({len(kept)} vs {prev_findings})"
-        )
-
+    """Append the numeric metrics."""
     target = _flag(argv, "--metrics")
     if target:
         blockers = sum(1 for f in kept if f.severity == "BLOCKER")
@@ -2652,9 +2597,6 @@ def metrics(argv: list, kept: list, counts: dict, size: int) -> int:
                     ),
                     ("REVIEW_DROPPED_FOR_SPACE", counts.get("space", 0)),
                     ("REVIEW_CHARS", size),
-                    ("REVIEW_PREV_CHARS", prev_chars),
-                    ("REVIEW_PREV_FINDINGS", prev_findings),
-                    ("REVIEW_REGRESSION", regression),
                 )
             )
     return 0

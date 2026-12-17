@@ -308,10 +308,9 @@ jobs:
       REVIEW_ERROR: ""
       PR_NUMBER: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      # ONE PREDICATE, TWO READERS: the step below finds this reviewer's own
-      # comment by it, and the discussion fetch drops that same comment from
-      # the prompt. A second copy would be free to drift, and a drifted copy
-      # feeds the reviewer its own previous review as third-party evidence.
+      # ONE PREDICATE, ONE READER: the discussion fetch, which NEGATES it so
+      # the reviewer is never handed its own previous reviews as third-party
+      # evidence.
       #
       # ON AN UNRESOLVED IDENTITY IT FALLS BACK TO THE MARKER ALONE. Leading
       # with `VIEWER_ID != "" and` made the whole predicate false instead, and
@@ -322,44 +321,17 @@ jobs:
       # the identity is unresolved; that is the smaller harm. `or`
       # short-circuits in jq, so `tonumber` never sees an empty value.
       #
-      # ~~The comment-to-EDIT lookup does not take that fallback~~ -- nothing
-      # is edited any more; see REVIEW_BASELINE_JQ, which is the only other
-      # reader and which skips the call outright on an unresolved identity.
-      # Guarding by skipping the call is stronger than guarding inside the
-      # expression it would otherwise evaluate.
+      # This is the marker's only reader; `review_output.py` writes it and
+      # parses nothing back.
       REVIEW_COMMENT_JQ: '((env.VIEWER_ID // "") == "" or .user.id == (env.VIEWER_ID | tonumber)) and ((.body // "") | test("<!-- claude-review v[0-9]+ "))'
-      # THE BASELINE IS NARROWER THAN THE THREAD FILTER, and the two must not
-      # be collapsed into one. The predicate above answers "did this reviewer
-      # write this comment", which is what the discussion fetch NEGATES so the
-      # reviewer is never fed its own output -- every outcome it ever posts,
-      # notices included, has to be caught there.
-      #
-      # This one answers a different question: "is this comment a REVIEW I can
-      # measure the current run against". A skip, an error or a cancellation
-      # notice is not. `lane=` is what separates them, and it is written by
-      # exactly two places -- review_output.py `marker()` for a real review
-      # (A, B or C), and the four notice steps at the end of this job (E, S, X
-      # and T). Comparing a review against a notice is meaningless in both
-      # directions: lane=T carries no `findings=` at all, so `previous_stats`
-      # returns -1 and the comparison is dead, and lane=E carries `findings=0`,
-      # so every later review compares against zero and the detector never
-      # fires. Both were reachable because a notice is now its own comment
-      # rather than an edit of the review's.
-      #
-      # An unrecognised future lane is therefore NOT a baseline. That is the
-      # deliberate direction: a missing comparison prints nothing, a wrong one
-      # prints a regression warning about a run it never described.
-      REVIEW_BASELINE_JQ: '((env.VIEWER_ID // "") == "" or .user.id == (env.VIEWER_ID | tonumber)) and ((.body // "") | test("<!-- claude-review v[0-9]+ lane=[ABC] "))'
 
     steps:
-      # REQUIREMENT 3, first half: find the previous review, to compare
-      # this one against. It is never edited and never removed.
+      # EVERYTHING THE POSTING STEPS SHARE, resolved once before any of
+      # them runs: the identity, the fork decision and the publish helper.
       #
-      # THE FIRST STEP IN THE JOB, deliberately. ~~Every posting step below
-      # is a PATCH when this found a comment and a POST when it did not~~ --
-      # superseded by the append-only design: every posting step is now an
-      # unconditional POST, and this step writes nothing to the pull request
-      # at all. What it still owns is everything those steps SHARE -- the
+      # THE FIRST STEP IN THE JOB, deliberately. Every posting step is an
+      # unconditional POST and this step writes nothing to the pull request
+      # at all. What it owns is everything those steps SHARE -- the
       # runtime identity, the fork/no-write decision, and
       # `publish-comment.sh` itself -- so a run that dies anywhere after this
       # point can still post its notice. Placed after input validation and
@@ -369,7 +341,7 @@ jobs:
       # It needs nothing from the job but PR_NUMBER, which is job-level env,
       # and sets its own GH_REPO and GH_TOKEN. It runs unconditionally, so a
       # bot-authored pull request still gets its own skip notice.
-      - name: Find this reviewer's previous review
+      - name: Resolve the writing identity and publish helper
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -406,72 +378,10 @@ jobs:
           esac
           echo "Writing as user id: ${VIEWER_ID:-<unresolved>}"
 
-          # THE MARKER IS STATE, NOT IDENTITY. Identity above says WHO wrote
-          # a comment; this says WHICH of that author's comments is the
-          # review. Both are needed, because `github-actions[bot]` also
-          # authors super-linter summaries, coverage reports and release
-          # notes on the same pull request -- so identity alone would pick
-          # one of those.
-          #
-          # ~~Lowest-numbered, so the review stays where the thread first put
-          # it rather than migrating down the page; and if a previous run
-          # ever did post two, every later run converges on the same one.~~
-          # SUPERSEDED, and it was the right rule only while the comment was
-          # edited in place: converging on one id is what kept a thread to a
-          # single review. Nothing is edited now, so every push appends, and
-          # `head -1` selected the FIRST review ever posted on the pull
-          # request -- forever. The comparison `previous_stats()` performs
-          # exists to catch a review that grew while reporting less, which is
-          # a property of CONSECUTIVE runs; against a frozen first review it
-          # measures nothing after the second push.
-          #
-          # HIGHEST-NUMBERED, therefore: the most recent review is the only
-          # baseline the detector has a question about. Comment ids are
-          # monotonic within a repository, so `sort -n | tail -1` is "newest"
-          # without reading a timestamp that a backdated edit could move.
-          #
-          # AND ONLY A REVIEW IS ELIGIBLE -- REVIEW_BASELINE_JQ, not
-          # REVIEW_COMMENT_JQ. See that variable for why a skip, error or
-          # cancellation notice is not a baseline.
-          COMMENT_ID=""
-          if [ -n "$VIEWER_ID" ]; then
-            COMMENT_ID=$(VIEWER_ID="$VIEWER_ID" gh api \
-              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
-              --paginate \
-              --jq ".[] | select(${REVIEW_BASELINE_JQ}) | .id" \
-              2>/dev/null | sort -n | tail -1 || true)
-          fi
-          case "$COMMENT_ID" in
-            '' | *[!0-9]*) COMMENT_ID="" ;;
-          esac
-
-          if [ -n "$COMMENT_ID" ]; then
-            echo "Found the previous review comment ${COMMENT_ID}"
-            # READ ONLY, AND FOR ONE PURPOSE. review_output.py compares this
-            # run against the last one: longer output with fewer findings is
-            # the signature of a review driven by its prompt rather than by
-            # the code, and the previous comment is where that measurement
-            # lives. Nothing is written back to it -- see publish_comment,
-            # which posts a new comment and never touches an earlier one.
-            #
-            # A failure here is harmless by construction: no previous.md
-            # means previous_stats() finds no marker and returns -1, which
-            # is "no comparison available" rather than "nothing was found".
-            gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
-              --jq '.body' > "$RUNNER_TEMP/previous.md" 2>/dev/null || true
-
-            # ~~A "Superseded" relabel used to be PATCHed over this comment
-            # here~~ -- REMOVED. It existed because an edited comment could
-            # not say which commit it described, so a stale review read as
-            # current while the next one ran. Every comment now carries the
-            # anchor line naming its own commit and its own UTC time, and
-            # earlier reviews are left standing as the record of the commit
-            # they reviewed, so there is nothing for a relabel to add and it
-            # would mutate a comment this design does not mutate.
-          else
-            echo "No previous review to compare against; this run posts the first."
-          fi
-          echo "COMMENT_ID=${COMMENT_ID}" >> "$GITHUB_ENV"
+          # IDENTITY ALONE IS NOT ENOUGH. `github-actions[bot]` also
+          # authors the super-linter summary on the same pull request under
+          # the SAME user id, so REVIEW_COMMENT_JQ pairs this id with a
+          # match on the marker.
           echo "VIEWER_ID=${VIEWER_ID}" >> "$GITHUB_ENV"
 
           # CAN A COMMENT BE WRITTEN AT ALL? GitHub gives a `pull_request`
@@ -528,11 +438,13 @@ jobs:
               return 0
             fi
 
-            # THE POST RESPONSE IS WHERE THE IDENTITY ASSUMPTION IS PROVED. Discovery
-            # matches a previous review on `user.id == viewer.databaseId`. If those
-            # differ for this token, no previous review is ever found -- which no
-            # longer costs a duplicate comment, but does silently disable the
-            # regression comparison `previous_stats()` performs.
+            # THE POST RESPONSE IS WHERE THE IDENTITY ASSUMPTION IS PROVED.
+            # REVIEW_COMMENT_JQ matches this reviewer's own comments on
+            # `user.id == viewer.databaseId` AND the marker. If those ids differ
+            # for this token the identity half never matches, the discussion
+            # fetch -- which NEGATES the predicate -- keeps those comments,
+            # and the reviewer is fed its own prior reviews as third-party
+            # context with `sanitise()` having stripped the marker off them.
             #
             # --field reads the body from a file, so model output and paths from the
             # pull request's own tree never pass through a shell-quoted string.
@@ -541,7 +453,7 @@ jobs:
               --field "body=@${body}" --jq '.user.id')
             echo "Posted ${label} on PR #${PR_NUMBER}"
             if [ -n "${VIEWER_ID:-}" ] && [ "$authored" != "$VIEWER_ID" ]; then
-              echo "::warning::this token authors comments as user id ${authored} but resolved its own identity as ${VIEWER_ID}; no previous review will be found, so each review's comparison against the last one is lost"
+              echo "::warning::this token authors comments as user id ${authored} but resolved its own identity as ${VIEWER_ID}; this reviewer's own comments will not be recognised, so its previous reviews are fed back to it as third-party discussion"
             fi
           }
 
@@ -1356,11 +1268,8 @@ jobs:
           # THE REVIEWER'S OWN COMMENT IS DROPPED HERE, at fetch time, because
           # `sanitise()` strips HTML comments and would take the marker with
           # it -- after which the previous review arrives labelled as an
-          # untrusted third-party comment with text hidden from it. Feeding a
-          # review its own prior findings anchors it on them, which is exactly
-          # the signature `review_output.py --previous` exists to DETECT.
-          # Nothing is lost: that comparison reads the marker out of
-          # `previous.md`, never this copy.
+          # untrusted third-party comment with text hidden from it. Feeding
+          # a review its own prior findings anchors it on them.
           #
           # Both halves of the predicate are wanted. The id alone would also
           # drop super-linter's summary, which is a separate decision needing
@@ -2345,7 +2254,6 @@ jobs:
             --base "$MERGE_BASE" \
             --out "$RUNNER_TEMP/body.md" \
             --sections "$RUNNER_TEMP/sections.tsv" \
-            --previous "$RUNNER_TEMP/previous.md" \
             --metrics "$GITHUB_ENV" \
             --head "$HEAD_SHA" \
             --lane "$LANE" \
@@ -2369,7 +2277,7 @@ jobs:
           echo "Comment body:"
           cat "$RUNNER_TEMP/body.md"
 
-      # REQUIREMENT 3, second half: post this review as a NEW comment, so
+      # REQUIREMENT 3: post this review as a NEW comment, so
       # it carries its own creation time and thread position. Earlier
       # reviews stay where they are.
       - name: Post the review comment
@@ -2396,9 +2304,9 @@ jobs:
             exit 0
           fi
 
-          # A FORK CANNOT BE COMMENTED ON -- see "Find this reviewer's
-          # previous review", which decides this once. The review is not
-          # lost; it goes to the job summary, and the job stays green.
+          # A FORK CANNOT BE COMMENTED ON -- see "Resolve the writing
+          # identity and publish helper", which decides this once. The
+          # review is not lost; it goes to the job summary, job green.
           # The post and the identity check live in publish_comment.
           . "$RUNNER_TEMP/publish-comment.sh"
           publish_comment "$RUNNER_TEMP/body.md" "the review"
@@ -2421,9 +2329,9 @@ jobs:
           # stays because a thread holds SEVERAL of these at once, and a
           # reader needs each one to say which commit it describes.
           . "$RUNNER_TEMP/publish-comment.sh"
-          # Every outcome carries the marker. Only lane=[ABC] is eligible as
-          # a baseline for the next run's comparison -- see
-          # REVIEW_BASELINE_JQ -- and lane=E is not one of them.
+          # Every outcome carries the marker, so REVIEW_COMMENT_JQ can tell
+          # this reviewer's comments from the super-linter summary written
+          # under the same identity. The lane says which outcome this was.
           {
             echo "## Claude Code Review"
             echo ""
@@ -2578,15 +2486,9 @@ jobs:
             exit 0
           fi
 
-          # lane=T, and no `findings=`. ~~For the reason given where the
-          # superseded marker is written~~ -- that block is gone; the reason
-          # is recorded here instead, because this is now the only comment
-          # the workflow writes without the field. An absent `findings=` is
-          # read as "no comparison", a zero as a review that found nothing,
-          # and a cancelled run measured neither. REVIEW_BASELINE_JQ makes
-          # that belt-and-braces: lane=T is not an eligible baseline, so
-          # `previous_stats` is never handed this comment in the first
-          # place.
+          # lane=T, and no `findings=`. It is the only comment the workflow
+          # writes without the field: a zero would say the run reviewed the
+          # change and found nothing, and a cancelled run measured neither.
           {
             echo "## Claude Code Review"
             echo ""
@@ -2598,8 +2500,8 @@ jobs:
           } > "$RUNNER_TEMP/cancelled.md"
 
           # THE ONE PATH THAT CAN OUTRUN ITS OWN HELPER. Everything else
-          # here runs after "Find this reviewer's previous review", which
-          # writes publish-comment.sh; a job cancelled during that step
+          # here runs after "Resolve the writing identity and publish
+          # helper", which writes it; a job cancelled during that step
           # reaches this one without it. Fall back to a plain post rather
           # than failing the notice that exists to say the job stopped.
           # This body carries no anchor line, so it needs nothing from the
@@ -2637,7 +2539,7 @@ jobs:
           echo "refused: ${REVIEW_SCHEMA_REJECTED:-?} schema reject(s), ${REVIEW_UNSAFE_REJECTED:-?} refused as unsafe text, ${REVIEW_MESSAGE_NORMALISED:-?} message(s) normalised"
           echo "anchors: ${REVIEW_ANCHOR_DOWNGRADED:-?} downgraded, ${REVIEW_ANCHOR_UNVERIFIED:-?} left unchecked in a restored path"
           echo "findings: ${REVIEW_FINDINGS:-?} kept (${REVIEW_BLOCKERS:-?} blocker(s), ${REVIEW_RISKS:-?} risk(s)), ${REVIEW_DROPPED_FOR_SPACE:-?} dropped for space"
-          echo "size: ${REVIEW_CHARS:-?} characters against ${REVIEW_PREV_CHARS:-?} in the comment it replaces, whose marker read ${REVIEW_PREV_FINDINGS:-?} finding(s) (-1 means none to compare); regression=${REVIEW_REGRESSION:-?}"
+          echo "size: ${REVIEW_CHARS:-?} characters"
           echo "verdict: ${REVIEW_NO_VERDICT:-?} (1 means no finding and no verdict could be read from the output)"
 
           # TWO SHORTFALLS, ONE GATE. Opening too little and never looking

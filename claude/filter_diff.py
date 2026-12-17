@@ -15,8 +15,11 @@ Two modes, one exclude-glob implementation:
         Write `<out_dir>/manifest.tsv` plus one `<out_dir>/NNNN.patch` per
         surviving file, describing `base_rev..head_rev` -- the pull
         request's merge base and its head. This is the mode the workflow
-        uses: the reviewer reads the manifest and pages in the patches it
-        needs, so the prompt stays a constant size whatever the PR's size.
+        uses. ~~"the reviewer reads the manifest and pages in the patches
+        it needs, so the prompt stays a constant size"~~ -- SUPERSEDED:
+        `patch_block.py` renders the patches INTO the prompt up to a byte
+        budget. The manifest names the rows and carries the ones the
+        budget dropped; the drop order is `_fit_patches`'.
 
         EVERY FACT COMES FROM GIT PLUMBING. `git diff --raw -z` supplies the
         file list, each path's status and its pre- and post-image blob
