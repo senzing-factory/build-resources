@@ -95,18 +95,13 @@ docker run --rm \
 - The review **posts a new comment on every run and leaves every earlier one
   standing**, so each review sits at its own time and thread position and
   remains the permanent record of the commit it reviewed, which its body
-  names in the anchor line. The MOST RECENT previous review is still located
-  -- by the token's runtime-resolved identity (GraphQL `viewer.databaseId`,
-  since `GET /user` 403s for an installation token) plus the marker in the
-  body -- but only so `previous_stats()` can compare this run against it; it
-  is never written to. ~~An earlier version of this line said only "the
-  previous review", and the lookup it described took the LOWEST comment
-  ID~~: correct while one comment was edited in place, and under append-only
-  it pinned every run on a pull request to the first review ever posted
-  there. Newest ID now, and only a comment whose marker carries a review
-  lane (`lane=[ABC]`) -- a skip, error or cancellation notice is not a
-  baseline, because lane=T carries no `findings=` at all and lane=E carries
-  `findings=0`, which deaden the comparison in opposite directions.
+  names in the anchor line. The marker's only reader is
+  `REVIEW_COMMENT_JQ`, which the discussion fetch NEGATES so the reviewer
+  is never handed its own earlier reviews as third-party context. It needs
+  the runtime-resolved identity (GraphQL `viewer.databaseId`, since
+  `GET /user` 403s for an installation token) AND the marker, because
+  `github-actions[bot]` writes the super-linter summary under the same
+  user ID.
   ~~Superseded: the review used to be ONE comment edited
   in place with `PATCH`~~, which kept GitHub's `userContentEdits` revision
   history but made every review render at the original comment's creation

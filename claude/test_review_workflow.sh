@@ -232,86 +232,34 @@ check "the serialized-context indirection is gone" \
     | grep -c 'fromJSON(toJSON(github))')"
 
 # ---------------------------------------------------------------------------
-# WHICH EARLIER COMMENT IS THE BASELINE. The step's own shell, extracted and
-# run against a stubbed `gh`.
-# ---------------------------------------------------------------------------
-#
-# THE DEFECT THIS CLOSES. The lookup ended `sort -n | head -1` -- the LOWEST
-# comment id -- which was right while the review was one comment edited in
-# place: converging on a single id is what kept the thread to one review.
-# Nothing is edited now. Every push appends, so `head -1` selected the FIRST
-# review ever posted on the pull request and kept selecting it forever, and
-# `previous_stats()` fed the regression detector a frozen baseline from the
-# second push onward. That detector exists to catch "longer output, fewer
-# findings", which is the under-reporting the 2026-10-29 work was opened to
-# fix -- so it was pointed away from its own target.
-#
-# TWO SUB-CASES BECAME REACHABLE at the same time, because a skip, error or
-# cancellation notice is now its OWN comment carrying the same marker rather
-# than an edit of the review's. A lane=T cancellation has no `findings=` at
-# all, so `previous_stats` returns -1 and the comparison is permanently dead
-# on that pull request; a lane=E skip carries `findings=0`, so every later
-# review compares against zero and the detector never fires. Both are
-# selected by a lowest-id rule, because a notice is usually what a pull
-# request gets first.
-#
-# WHAT WAS CHOSEN: newest id, and ONLY a comment whose marker carries a
-# review lane. Comparing a review against a notice is meaningless in both
-# directions, so notices are not eligible as a baseline at all -- see
-# REVIEW_BASELINE_JQ in the workflow, which is read off the file below
-# rather than restated here.
-#
-# jq IS A HARD REQUIREMENT of these fixtures, not an optional path. `gh
-# api --jq` is what the step filters with, and a stub that approximated it
-# would be testing the approximation.
-check "jq is available to run the baseline fixtures" \
-  'yes' "$(command -v jq > /dev/null 2>&1 && echo yes || echo no)"
+# THE IDENTITY STEP, extracted and run against a stubbed `gh`. Two things
+# come out of it: the writing identity, which REVIEW_COMMENT_JQ needs to
+# tell this reviewer's comments from the super-linter summary written under
+# the SAME user id, and the shared publish helper the anchor differential
+# below reads.
+IDENTITY_STEP="$WORK/identity.sh"
+extract_step "Resolve the writing identity and publish helper" > "$IDENTITY_STEP"
+check "the identity step's shell was found in the workflow file" \
+  '1' "$([ -s "$IDENTITY_STEP" ] && echo 1 || echo 0)"
 
-BASELINE_STEP="$WORK/baseline.sh"
-extract_step "Find this reviewer's previous review" > "$BASELINE_STEP"
-check "the baseline lookup's shell was found in the workflow file" \
-  '1' "$([ -s "$BASELINE_STEP" ] && echo 1 || echo 0)"
-
-# READ OFF THE WORKFLOW, like the suite list below. A copy of the predicate
-# here would keep passing while the workflow's own drifted.
-BASELINE_JQ=$(sed -n "s/^      REVIEW_BASELINE_JQ: '\(.*\)'$/\1/p" "$WORKFLOW_FILE")
-check "the baseline predicate was found in the workflow file" \
-  '1' "$([ -n "$BASELINE_JQ" ] && echo 1 || echo 0)"
-
-# THE STUB. `gh api graphql` answers with the identity; `gh api
-# .../issues/<n>/comments` applies the real jq to the fixture array; `gh api
-# .../issues/comments/<id>` returns that one comment's body.
 cat > "$WORK/gh" <<'STUB'
 #!/usr/bin/env bash
-filter=""
-url=""
-want_jq=0
+# The step makes ONE gh call: `gh api graphql` for the viewer's id.
 for a in "$@"; do
-  if [ "$want_jq" = 1 ]; then filter="$a"; want_jq=0; continue; fi
   case "$a" in
-    --jq) want_jq=1 ;;
     graphql) printf '%s\n' "${FAKE_VIEWER_ID}"; exit 0 ;;
-    repos/*) url="$a" ;;
   esac
 done
-case "$url" in
-  */issues/comments/*)
-    jq -r --arg id "${url##*/}" \
-      '.[] | select(.id == ($id | tonumber)) | .body' "$FAKE_COMMENTS"
-    ;;
-  *)
-    jq -r "$filter" "$FAKE_COMMENTS"
-    ;;
-esac
+echo "unexpected gh call: $*" >&2
+exit 1
 STUB
 chmod +x "$WORK/gh"
 
-# run_baseline <case> <comments json>
-# Echoes the COMMENT_ID the step settled on, or the empty string.
-run_baseline() {
-  local dir="$WORK/bl_$1"
+# run_identity <case>
+# Echoes the VIEWER_ID the step resolved, or the empty string.
+run_identity() {
+  local dir="$WORK/identity_$1"
   mkdir -p "$dir"
-  printf '%s\n' "$2" > "$dir/comments.json"
   : > "$dir/github.env"
   ( PATH="$WORK:$PATH" \
     RUNNER_TEMP="$dir" \
@@ -320,85 +268,33 @@ run_baseline() {
     PR_NUMBER=7 \
     IS_FORK=false \
     FAKE_VIEWER_ID=4242 \
-    FAKE_COMMENTS="$dir/comments.json" \
-    REVIEW_BASELINE_JQ="$BASELINE_JQ" \
-    bash "$BASELINE_STEP" > "$dir/log.txt" 2>&1 ) || true
-  sed -n 's/^COMMENT_ID=//p' "$dir/github.env" | tail -1
+    bash "$IDENTITY_STEP" > "$dir/log.txt" 2>&1 ) || true
+  sed -n 's/^VIEWER_ID=//p' "$dir/github.env" | tail -1
 }
 
-cmt() { # cmt <id> <marker tail> -> one comment object
-  printf '{"id":%s,"user":{"id":4242},"body":"## Claude Code Review\\n\\n<!-- claude-review v3 %s -->"}' \
-    "$1" "$2"
-}
+# ONE RUN, which is what the anchor differential below needs: the helper it
+# tests is the FILE THE WORKFLOW WROTE here, never a copy in this file.
+check "the step resolves and publishes the writing identity" \
+  '4242' "$(run_identity run)"
+check "and no longer selects a baseline comment" \
+  '0' "$(grep -c '^COMMENT_ID=' "$WORK/identity_run/github.env" || true)"
+check "and fetches no previous review body" \
+  '0' "$([ -e "$WORK/identity_run/previous.md" ] && echo 1 || echo 0)"
+# THE STUB REFUSES ANY OTHER CALL, but the runner discards its exit status,
+# so the refusal has to be READ to mean anything: a second `gh api` creeping
+# back into the step would otherwise write one line nobody greps and leave
+# every check green.
+check "and makes no gh call but graphql" \
+  '0' "$(grep -c 'unexpected gh call' "$WORK/identity_run/log.txt" || true)"
 
-# THE HEADLINE CASE. Three reviews, and the newest is the only one the
-# detector has a question about. `head -1` answers 101 here forever.
-THREE="[$(cmt 101 'lane=B findings=5 blockers=1 read=4/4 head=aaa'),
-$(cmt 202 'lane=B findings=4 blockers=1 read=4/4 head=bbb'),
-$(cmt 303 'lane=C findings=2 blockers=0 read=4/4 head=ccc')]"
-check "the newest review is the baseline, not the first one ever posted" \
-  '303' "$(run_baseline three "$THREE")"
-
-# And the body that was fetched is that comment's, not another's -- the id
-# alone would pass if `previous.md` were written from the wrong one.
-check "and previous.md holds the newest review's body" \
-  '1' "$(grep -c 'findings=2 blockers=0' "$WORK/bl_three/previous.md")"
-
-# A CANCELLATION FIRST. lane=T carries no `findings=`, so selecting it makes
-# `previous_stats` return -1 and the comparison is dead for the life of the
-# pull request.
-CANCELLED_FIRST="[$(cmt 50 'lane=T blockers=0 read=0/0 head=aaa'),
-$(cmt 300 'lane=B findings=3 blockers=0 read=4/4 head=bbb')]"
-check "a cancellation notice is not a baseline" \
-  '300' "$(run_baseline cancelled "$CANCELLED_FIRST")"
-
-# A SKIP FIRST. lane=E carries `findings=0`, which is the other way the
-# comparison dies: every later review compares against zero.
-SKIP_FIRST="[$(cmt 60 'lane=E findings=0 blockers=0 read=0/0 head=aaa'),
-$(cmt 310 'lane=B findings=3 blockers=0 read=4/4 head=bbb')]"
-check "a skip notice is not a baseline either" \
-  '310' "$(run_baseline skip "$SKIP_FIRST")"
-
-# THE NEWEST END OF THE THREAD NEEDS THE SAME RULE. Taking the highest id
-# WITHOUT the lane test lands on the notice, which is the defect arriving
-# from the other direction.
-NOTICE_LAST="[$(cmt 100 'lane=B findings=6 blockers=2 read=4/4 head=aaa'),
-$(cmt 300 'lane=C findings=3 blockers=0 read=4/4 head=bbb'),
-$(cmt 400 'lane=X findings=0 blockers=0 read=0/0 head=ccc')]"
-check "an error notice posted after the review is not the baseline" \
-  '300' "$(run_baseline notice_last "$NOTICE_LAST")"
-
-# NO REVIEW AT ALL is "no comparison available", which is what -1 means --
-# and it has to be the ABSENCE of previous.md, not a notice standing in.
-ONLY_NOTICES="[$(cmt 70 'lane=E findings=0 blockers=0 read=0/0 head=aaa'),
-$(cmt 80 'lane=T blockers=0 read=0/0 head=bbb')]"
-check "a thread of notices and no review yields no baseline" \
-  '' "$(run_baseline only_notices "$ONLY_NOTICES")"
-check "and writes no previous.md for previous_stats to read" \
-  '0' "$([ -e "$WORK/bl_only_notices/previous.md" ] && echo 1 || echo 0)"
-
-# A COMMENT FROM SOMEONE ELSE carrying the marker is not this reviewer's
-# review. The identity half of the predicate, re-asserted here because the
-# lane half is new and the two are easy to confuse when one is edited.
-FOREIGN_AUTHOR='[{"id":500,"user":{"id":99},"body":"<!-- claude-review v3 lane=B findings=9 blockers=9 read=4/4 head=aaa -->"},
-'"$(cmt 400 'lane=B findings=1 blockers=0 read=4/4 head=bbb')"']'
-check "a marker quoted by another author is not a baseline" \
-  '400' "$(run_baseline foreign_author "$FOREIGN_AUTHOR")"
-
-# THE TWO PREDICATES ARE NOT INTERCHANGEABLE, and collapsing them would be
-# the quiet regression. The baseline lookup takes the narrow one; the
-# discussion fetch NEGATES the wide one, and it has to stay wide or the
-# reviewer is fed its own skip and error notices as third-party context.
+# THE ONLY ASSERTION THAT THE WORKFLOW APPLIES THE PREDICATE NEGATED.
+# test_pr_discussion.sh reads REVIEW_COMMENT_JQ off this file and tests its
+# jq semantics, applying `| not` itself -- so it passes identically whether
+# or not the workflow still does. Drop the negation at the fetch and the
+# reviewer is fed its own output on every run with nothing going red.
 # shellcheck disable=SC2016  # a literal workflow expression under test
-check "the baseline lookup reads the narrow predicate" \
-  '1' "$(grep -c 'select(${REVIEW_BASELINE_JQ})' "$WORKFLOW_FILE")"
-# shellcheck disable=SC2016  # a literal workflow expression under test
-check "and the discussion fetch still negates the wide one" \
+check "the discussion fetch negates the wide predicate" \
   '1' "$(grep -c 'select((${REVIEW_COMMENT_JQ}) | not)' "$WORKFLOW_FILE")"
-# The lowest-id selection must not come back. It is one word away from the
-# current form and it reads as the more conservative of the two.
-check "the baseline is taken from the newest id, not the oldest" \
-  '0' "$(grep -c 'sort -n | head -1' "$WORKFLOW_FILE")"
 
 # ---------------------------------------------------------------------------
 # THE ANCHOR LINE, RENDERED TWICE AND REQUIRED TO AGREE
@@ -417,8 +313,8 @@ check "the baseline is taken from the newest id, not the oldest" \
 # TESTED AS A DIFFERENTIAL, not against a transcribed expectation: the two
 # renderers are compared to each other on the same inputs, so neither can be
 # "fixed" to match a copy in this file. The helper under test is the FILE
-# THE WORKFLOW WROTE during the baseline fixtures above, not a copy of it.
-HELPER="$WORK/bl_three/publish-comment.sh"
+# THE WORKFLOW WROTE when the identity fixture above ran, not a copy of it.
+HELPER="$WORK/identity_run/publish-comment.sh"
 check "the step wrote the shared publish helper" \
   '1' "$([ -s "$HELPER" ] && echo 1 || echo 0)"
 
