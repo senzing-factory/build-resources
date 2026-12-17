@@ -101,7 +101,7 @@ docker run --rm \
   the runtime-resolved identity (GraphQL `viewer.databaseId`, since
   `GET /user` 403s for an installation token) AND the marker, because
   `github-actions[bot]` writes the super-linter summary under the same
-  user id.
+  user ID.
   ~~Superseded: the review used to be ONE comment edited
   in place with `PATCH`~~, which kept GitHub's `userContentEdits` revision
   history but made every review render at the original comment's creation
