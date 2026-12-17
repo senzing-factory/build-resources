@@ -12,9 +12,11 @@ permissions: {}
 
 jobs:
   review:
-    # At the floating major on purpose: this repository reviews its own
-    # changes with the reviewer the fleet is running.
-    uses: senzing-factory/build-resources/.github/workflows/claude-pull-request-review.yaml@v4
+    # CANARY, NOT A MERGE. Pinned to the exact release so this pull request
+    # exercises 4.13.0 before `v4` moves to it; `v4` stays on 4.12.0 and the
+    # fleet is unaffected. ~~At the floating major on purpose~~ is what this
+    # line says on main and what it must go back to -- do not merge this.
+    uses: senzing-factory/build-resources/.github/workflows/claude-pull-request-review.yaml@4.13.0
     permissions:
       contents: read
       pull-requests: write
