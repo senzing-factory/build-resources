@@ -41,8 +41,11 @@ on:
           rename of the `tool_use`/`tool_result` envelope would zero the
           coverage count in every repository at once, failing the ones set
           to `fail` and filling the comment with every file listed as
-          unopened in the rest. Pinned, that arrives as a reviewed version
-          bump here instead. The installer verifies the binary against a
+          unopened in the rest. The search count reads one level deeper --
+          the tool NAME `Grep` -- so a rename of the tool alone, leaving the
+          envelope intact, zeroes `searches=` fleet-wide and the gate says
+          the reviewer did not look. Pinned, either arrives as a reviewed
+          version bump here instead. The installer verifies the binary against a
           published per-platform SHA256 manifest, so the pin is on behaviour,
           not integrity.
         required: false
@@ -160,9 +163,23 @@ on:
         default: 772000
       coverage_enforcement:
         description: |
-          What to do when the reviewer did not open every file the prompt
-          LEFT IT TO FETCH: `fail`, `warn` or `off`. A row whose patch is in
-          the prompt is not in that population -- see `max_prompt_bytes`.
+          What to do when the reviewer did not cover the change: `fail`,
+          `warn` or `off`. Two shortfalls, one setting:
+
+          - it did not open every file the prompt LEFT IT TO FETCH. A row
+            whose patch is in the prompt is not in that population -- see
+            `max_prompt_bytes`;
+          - it made no `Grep` call at all, on a lane whose prompt
+            requires a tree-wide search before anything is concluded
+            about what is NOT in the change. `Glob` and `review-git`
+            are NOT counted: the prompt mandates a `review-git diff`
+            for the lockfile check and forbids a tree-wide `Glob`, so
+            either would clear this without a search. `read=` is
+            `0/0` wherever every patch was supplied, so until `searches=`
+            was published nothing could tell that run from one that
+            searched. An unmeasured count is a shortfall too: it is the
+            evidence the search happened, and an unreadable transcript
+            supplies none.
 
           `warn` is the default and is deliberate. Roughly 170 repositories
           consume this workflow at a floating major tag, so the ability to
@@ -2258,6 +2275,14 @@ jobs:
               echo "COVERAGE_READ=unmeasured"
               echo "COVERAGE_UNCOVERED=unmeasured"
               echo "COVERAGE_EXEMPT=unmeasured"
+              # The call counts come from the same transcript walk, so a
+              # run of the program that failed outright establishes
+              # neither. The enforcement step treats the token as a
+              # shortfall rather than a pass -- it is the whole evidence
+              # that the mandated search happened, and an instrument that
+              # stopped working has supplied none.
+              echo "COVERAGE_READ_CALLS=unmeasured"
+              echo "COVERAGE_SEARCH_CALLS=unmeasured"
             } >> "$GITHUB_ENV"
             # SUPPLY IS STILL KNOWN, and it does not come from this program.
             # Without these the marker reads `supplied=unmeasured/unmeasured`
@@ -2298,6 +2323,11 @@ jobs:
           else
             LANE=B
           fi
+          # PUBLISHED FOR THE ENFORCEMENT STEP, which has to know whether
+          # this lane mandates the tree-wide search before it can call a
+          # run that made none a shortfall. Written here because this is
+          # where the lane is decided; read nowhere else.
+          echo "REVIEW_LANE=${LANE}" >> "$GITHUB_ENV"
 
           : "${REVIEW_FILES:=0}"
           if [ "$REVIEW_FILES" = "1" ]; then
@@ -2321,6 +2351,7 @@ jobs:
             --lane "$LANE" \
             --coverage-read "${COVERAGE_READ:-0}" \
             --coverage-total "${COVERAGE_TOTAL:-0}" \
+            --search-calls "${COVERAGE_SEARCH_CALLS:-unmeasured}" \
             --supply-supplied "${SUPPLY_SUPPLIED:-}" \
             --supply-total "${SUPPLY_TOTAL:-}" \
             --truncated "${TRUNCATED_FILES:-0}" \
@@ -2408,7 +2439,7 @@ jobs:
               echo '```'
             fi
             echo ""
-            echo "<!-- claude-review v5 lane=E findings=0 blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 head=${HEAD_SHA} -->"
+            echo "<!-- claude-review v6 lane=E findings=0 blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 searches=unmeasured head=${HEAD_SHA} -->"
           } > "$RUNNER_TEMP/body.md"
 
           # Same publish path as the review: a new comment, so an outcome
@@ -2453,7 +2484,7 @@ jobs:
               FINDINGS=0
             fi
             echo ""
-            echo "<!-- claude-review v5 lane=S findings=${FINDINGS} blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 head=${HEAD_SHA} -->"
+            echo "<!-- claude-review v6 lane=S findings=${FINDINGS} blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 searches=unmeasured head=${HEAD_SHA} -->"
           } > "$RUNNER_TEMP/body.md"
 
           # Same publish path as the review: a new comment, so an outcome
@@ -2494,7 +2525,7 @@ jobs:
             echo ""
             echo "Nothing about this pull request has been reviewed or approved by this check."
             echo ""
-            echo "<!-- claude-review v5 lane=X findings=0 blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 head=${HEAD_SHA} -->"
+            echo "<!-- claude-review v6 lane=X findings=0 blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 searches=unmeasured head=${HEAD_SHA} -->"
           } > "$RUNNER_TEMP/unavailable.md"
 
           # Same publish path as the review: a new comment, so the notice
@@ -2563,7 +2594,7 @@ jobs:
             echo ""
             echo "Nothing about this pull request has been reviewed or approved by this check. Re-run the workflow to review \`${HEAD_SHA}\`."
             echo ""
-            echo "<!-- claude-review v5 lane=T blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 head=${HEAD_SHA} -->"
+            echo "<!-- claude-review v6 lane=T blockers=0 findings_withheld=0 supplied=0/0 truncated=0 read=0/0 searches=unmeasured head=${HEAD_SHA} -->"
           } > "$RUNNER_TEMP/cancelled.md"
 
           # THE ONE PATH THAT CAN OUTRUN ITS OWN HELPER. Everything else
@@ -2597,6 +2628,7 @@ jobs:
           ENFORCEMENT: ${{ inputs.coverage_enforcement }}
         run: |
           echo "coverage: ${COVERAGE_READ:-?}/${COVERAGE_TOTAL:-?} opened, ${COVERAGE_UNCOVERED:-?} not, ${COVERAGE_EXEMPT:-?} exempt"
+          echo "calls: ${COVERAGE_READ_CALLS:-?} Read, ${COVERAGE_SEARCH_CALLS:-?} search"
           # EVERY NAME HERE IS ONE review_output.py WRITES, and every name
           # it writes is here. REVIEW_MALFORMED and REVIEW_STRAY_LINES used
           # to be on this line and were left behind by the deleted markdown
@@ -2608,28 +2640,88 @@ jobs:
           echo "size: ${REVIEW_CHARS:-?} characters against ${REVIEW_PREV_CHARS:-?} in the comment it replaces, whose marker read ${REVIEW_PREV_FINDINGS:-?} finding(s) (-1 means none to compare); regression=${REVIEW_REGRESSION:-?}"
           echo "verdict: ${REVIEW_NO_VERDICT:-?} (1 means no finding and no verdict could be read from the output)"
 
+          # TWO SHORTFALLS, ONE GATE. Opening too little and never looking
+          # are both a review that did not cover the change, so both
+          # escalate through `coverage_enforcement` rather than one of them
+          # getting its own input and its own set of repositories.
+          FAILED=0
+          shortfall() { # shortfall <message>
+            case "$ENFORCEMENT" in
+              off) echo "::notice::$1" ;;
+              warn) echo "::warning::$1" ;;
+              fail)
+                echo "::error::$1"
+                FAILED=1
+                ;;
+            esac
+          }
+
           # "0" is the only passing value. An empty or non-numeric one means
           # the measurement did not happen, which is not a pass: an
           # unmeasured review is exactly what shipped on 2026-10-21.
-          if [ "${COVERAGE_UNCOVERED:-unmeasured}" = "0" ]; then
-            echo "every file left to fetch was opened"
-            exit 0
-          fi
-
-          MESSAGE="the reviewer opened ${COVERAGE_READ:-0} of ${COVERAGE_TOTAL:-0} file(s) left to fetch; the unopened files are named on the pull request"
-          case "$ENFORCEMENT" in
-            off) echo "::notice::${MESSAGE}" ;;
-            warn) echo "::warning::${MESSAGE}" ;;
-            fail)
-              echo "::error::${MESSAGE}"
-              exit 1
+          case "${COVERAGE_UNCOVERED-unmeasured}" in
+            0)
+              echo "every file left to fetch was opened"
+              ;;
+            '' | *[!0-9]*)
+              # NO per-file list to point at: write_missed is skipped when
+              # the run is unmeasured, so the pointer below would name a
+              # section that is not there.
+              shortfall "whether the reviewer opened the files left to fetch could not be measured"
+              ;;
+            *)
+              shortfall "the reviewer opened ${COVERAGE_READ:-0} of ${COVERAGE_TOTAL:-0} file(s) left to fetch; the unopened files are named on the pull request"
               ;;
           esac
 
+          # WHICH LANES MANDATE THE SEARCH. claude/pr-prompt-v2.md mandates
+          # it in Lane A (check 1), Lane B and Lane C; only B and C are ever
+          # assigned to a reviewed run. Named here rather than left implied
+          # by this step's `if:` so test_review_workflow.sh can compare the
+          # three statements of one rule -- this list, the lanes the
+          # adjudication step assigns, and the prompt -- which nothing at
+          # run time would notice drifting apart.
+          SEARCH_LANES="B C"
+          # AN EMPTY LANE IS A SHORTFALL, NOT AN EXEMPTION. The membership
+          # test below is over SEARCH_LANES, so an unset lane cannot match
+          # and fell to the exempting arm -- the only input in this step
+          # that failed open, and it did so silently.
+          if [ -z "${REVIEW_LANE:-}" ]; then
+            shortfall "the review lane could not be read, so whether this run had to search the tree could not be assessed"
+          else
+            case " ${SEARCH_LANES} " in
+              *" ${REVIEW_LANE} "*)
+                # A measured zero is the finding, and the rule is the
+                # floor the prompt states for these lanes -- one search,
+                # whether or not a note claimed anything was absent. The
+                # token is not a pass: it is no evidence either way.
+                case "${COVERAGE_SEARCH_CALLS-unmeasured}" in
+                  0)
+                    shortfall "the reviewer did not look: no Grep call was made, and lane ${REVIEW_LANE} requires at least one tree-wide search"
+                    ;;
+                  '' | *[!0-9]*)
+                    shortfall "whether the reviewer looked could not be measured (search calls: ${COVERAGE_SEARCH_CALLS:-unset}), so there is no evidence of the tree-wide search lane ${REVIEW_LANE} requires"
+                    ;;
+                  *)
+                    echo "the reviewer made ${COVERAGE_SEARCH_CALLS} Grep call(s)"
+                    ;;
+                esac
+                ;;
+              *)
+                echo "lane ${REVIEW_LANE} does not mandate a tree-wide search"
+                ;;
+            esac
+          fi
+
+          if [ "$FAILED" = "1" ]; then
+            exit 1
+          fi
+
       # REQUIREMENT 1, the other half of enforcement. The step above fails a
-      # `fail` repository for a review that ran and opened too little. These
-      # are the two outcomes that are strictly worse and that it cannot see,
-      # because it is gated on the reviewed lane:
+      # `fail` repository for a review that ran and either opened too little
+      # or never searched. These are the two outcomes that are strictly
+      # worse and that it cannot see, because it is gated on the reviewed
+      # lane:
       #
       #   - the review could not run at all (`error`), which was previously
       #     green on every setting -- a repository that chose `fail` got a

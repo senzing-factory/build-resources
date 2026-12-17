@@ -869,6 +869,213 @@ check "the prompt does not claim the named rows are the only ones to fetch" \
 check "and names the truncated row as the exception" \
   '1' "$(grep -c "manifest's fifth column marks \`truncated\`\*\*" "$PROMPT_FILE")"
 
+# ISSUE #403, PART 2. The tree-wide search was mandated as Lane A check 1
+# and nowhere else, so Lane B -- which is most of our pull requests --
+# required no search at all, and three reviews published tree-wide absence
+# claims having made no tool call. The patches cannot answer a question
+# about what did NOT change, in any lane.
+check "Lane B mandates the tree-wide search Lane A does" \
+  '1' "$(sed -n '/^\*\*Lane B —/,/^\*\*Lane C —/p' "$PROMPT_FILE" \
+    | grep -c 'Lane A check 1 applies here too')"
+check "and Lane C carries it as well" \
+  '1' "$(sed -n '/^\*\*Lane C —/,/^\*\*NEITHER LANE/p' "$PROMPT_FILE" \
+    | grep -c 'the same tree-wide search')"
+check "and the prompt says what a note asserting absence costs" \
+  '1' "$(grep -c '^\*\*A note that says something is NOT there is a claim you cannot make' \
+    "$PROMPT_FILE")"
+# AND THE MANDATE MUST BE AS UNCONDITIONAL AS THE GATE. The step fails a
+# search-mandating lane on `searches=0` whatever the notes say, so a prompt
+# that asked for the search only before an absence claim would be failing
+# reviews that complied with it.
+check "the Lane B mandate is a floor, not a condition on what is concluded" \
+  '1' "$(sed -n '/^\*\*Lane B —/,/^\*\*Lane C —/p' "$PROMPT_FILE" \
+    | grep -c 'at least one .Grep. over the tree .* is required')"
+check "and the prompt says the check does not read the notes" \
+  '1' "$(grep -c '^\*\*The check does not read your notes\.\*\*' "$PROMPT_FILE")"
+
+# ISSUE #403, PART 1. `review_coverage.SEARCH_TOOLS` is the list the search
+# count is taken over, and the enforcement step fails a search-mandating
+# lane when that count is zero. Two directions, and they are not the same
+# test. A tool COUNTED but not GRANTED makes the gate unsatisfiable. A tool
+# GRANTED but not counted is correct here and deliberate: the prompt
+# mandates a `review-git diff` for the lockfile check, and `review-git` is
+# recorded in a transcript as the tool name `Bash`, so counting `Bash`
+# would let every compliant review clear the gate having searched nothing.
+# THE EXTRACTOR UNDERSTANDS ONE SPELLING, so an assignment it cannot read
+# would drop a grant from the comparison and pass. Count the assignments
+# both ways and fail on a form this has not been taught.
+# THE LANES THAT NEVER RAN A REVIEWER MEASURED NOTHING. A skip, an error, a
+# cancellation and the excluded lane each emit their marker from the workflow
+# rather than from review_output.py, and a literal `searches=0` there would
+# assert the reviewer made no call on a run where none was asked for.
+check "no marker the workflow writes itself claims a measured zero" \
+  '0' "$(grep -c 'claude-review v[0-9]* lane=.* searches=0 ' "$WORKFLOW_FILE" || true)"
+check "and each of those four says unmeasured instead" \
+  '4' "$(grep -c 'claude-review v[0-9]* lane=.* searches=unmeasured ' "$WORKFLOW_FILE")"
+
+check "every ALLOWED_TOOLS assignment is in a form this test can read" \
+  "$(grep -c '^ *ALLOWED_TOOLS+\?=' "$WORKFLOW_FILE")" \
+  "$(grep -c '^ *ALLOWED_TOOLS="[^"]*"$' "$WORKFLOW_FILE")"
+ALLOWED=$(sed -n 's/^ *ALLOWED_TOOLS="\([^"]*\)"$/\1/p' "$WORKFLOW_FILE" \
+  | tr ',' '\n' | sed 's/(.*//' | grep -v 'ALLOWED_TOOLS' \
+  | grep -v '^Read$' | grep . | sort -u | paste -sd, -)
+SEARCHED=$(sed -n 's/^SEARCH_TOOLS = (\(.*\))$/\1/p' "$HERE/review_coverage.py" \
+  | tr -d '" ' | tr ',' '\n' | grep . | sort -u | paste -sd, -)
+check "every tool counted as a search is one the reviewer is granted" \
+  '' "$(printf '%s\n' "$SEARCHED" | tr ',' '\n' | grep . \
+    | grep -vxF -e "$(printf '%s\n' "$ALLOWED" | tr ',' '\n' | paste -sd'\n' -)" \
+    | paste -sd, - || true)"
+check "and it is exactly the tool the prompt's mandate names" \
+  'Grep' "$SEARCHED"
+# THE REGRESSION THIS PINS. `Bash` was counted once, which let a reviewer
+# that ran only the mandated `review-git diff` clear the gate and publish
+# "a tree-wide search was made" beside its notes.
+check "review-git is granted and is NOT counted as a search" \
+  '1' "$(printf '%s\n' "$ALLOWED" | tr ',' '\n' | grep -cx 'Bash')"
+check "so the count cannot be cleared by the lockfile check alone" \
+  '0' "$(printf '%s\n' "$SEARCHED" | tr ',' '\n' | grep -cx 'Bash' || true)"
+# `Glob` IS THE SAME HOLE, NARROWER. The prompt forbids its tree-wide form
+# -- "Never `Glob` outside the paths in the manifest" -- so a compliant
+# `Glob` is manifest-scoped and can never be the mandated search.
+check "Glob is granted and is NOT counted either" \
+  '1' "$(printf '%s\n' "$ALLOWED" | tr ',' '\n' | grep -cx 'Glob')"
+check "so a manifest-scoped Glob cannot clear the gate" \
+  '0' "$(printf '%s\n' "$SEARCHED" | tr ',' '\n' | grep -cx 'Glob' || true)"
+check "and the prompt still forbids the tree-wide form of it" \
+  '1' "$(grep -c 'Never .Glob. outside the' "$PROMPT_FILE")"
+
+# ISSUE #403, PART 3. THE GATE. A run that searched the tree no times has
+# not covered a lane that mandates the search, so it is escalated through
+# `coverage_enforcement` beside the unopened-files shortfall -- same input,
+# same step, same three levels. The step's own shell is extracted and RUN,
+# for the reason the whole file exists: a restatement here would pass while
+# the workflow drifted.
+GATE="$WORK/gate.sh"
+extract_step "Enforce review coverage" > "$GATE"
+check "the enforcement step's shell was found in the workflow file" \
+  '1' "$([ -s "$GATE" ] && echo 1 || echo 0)"
+
+# run_gate <enforcement> <lane> <uncovered> <search calls or UNSET>
+# Echoes the step's output with its exit status appended as `exit=N`.
+run_gate() {
+  local out status=0
+  if [ "$4" = UNSET ]; then
+    out=$(ENFORCEMENT="$1" REVIEW_LANE="$2" COVERAGE_UNCOVERED="$3" \
+      bash -e "$GATE" 2>&1) || status=$?
+  else
+    out=$(ENFORCEMENT="$1" REVIEW_LANE="$2" COVERAGE_UNCOVERED="$3" \
+      COVERAGE_SEARCH_CALLS="$4" bash -e "$GATE" 2>&1) || status=$?
+  fi
+  printf '%s\nexit=%s\n' "$out" "$status"
+}
+
+NO_SEARCH=$(run_gate fail B 0 0)
+check "a run that opened everything and searched nothing fails under fail" \
+  '1' "$(printf '%s\n' "$NO_SEARCH" | sed -n 's/^exit=//p')"
+check "and the error says the reviewer did not look, not that it read too few" \
+  '1' "$(printf '%s\n' "$NO_SEARCH" | grep -c '^::error::the reviewer did not look')"
+check "and it does not also claim files were left unopened" \
+  '0' "$(printf '%s\n' "$NO_SEARCH" | grep -c 'file(s) left to fetch' || true)"
+
+check "one Grep clears it" \
+  '0' "$(printf '%s\n' "$(run_gate fail B 0 1)" | sed -n 's/^exit=//p')"
+check "and so does a search on the large lane" \
+  '0' "$(printf '%s\n' "$(run_gate fail C 0 12)" | sed -n 's/^exit=//p')"
+
+# `unmeasured` IS NOT A PASS, exactly as it is not for COVERAGE_UNCOVERED.
+# A transcript whose envelope could not be parsed has supplied no evidence
+# that the search happened, and the gate must not read silence as one.
+UNMEASURED=$(run_gate fail B 0 unmeasured)
+check "an unmeasured search count fails rather than passing" \
+  '1' "$(printf '%s\n' "$UNMEASURED" | sed -n 's/^exit=//p')"
+check "and says the measurement is what is missing" \
+  '1' "$(printf '%s\n' "$UNMEASURED" | grep -c 'could not be measured')"
+check "a search count the step never received fails the same way" \
+  '1' "$(printf '%s\n' "$(run_gate fail B 0 UNSET)" | sed -n 's/^exit=//p')"
+
+# AN UNMEASURED COVERAGE COUNT HAS NO PER-FILE LIST TO POINT AT.
+# `write_missed` is skipped on such a run, so the "named on the pull
+# request" pointer would send a reader to a section that is not there.
+UNMEASURED_COV=$(run_gate fail B unmeasured 1)
+check "an unmeasured coverage count fails" \
+  '1' "$(printf '%s\n' "$UNMEASURED_COV" | sed -n 's/^exit=//p')"
+check "and says the measurement is what is missing" \
+  '1' "$(printf '%s\n' "$UNMEASURED_COV" | grep -c 'could not be measured')"
+check "and does not point at a file list that was never written" \
+  '0' "$(printf '%s\n' "$UNMEASURED_COV" | grep -c 'named on the pull request' || true)"
+check "while a measured shortfall still points at it" \
+  '1' "$(printf '%s\n' "$(run_gate fail B 2 1)" | grep -c 'named on the pull request')"
+
+# AN EMPTY LANE IS THE OTHER WAY THE MEASUREMENT CAN BE MISSING, and it is
+# the one that used to fail OPEN: the membership test is over SEARCH_LANES,
+# so an unset lane matched no arm and reached the exemption, logging a line
+# that reads like a legitimate one. Every other unmeasured input here is a
+# shortfall; this one now is too.
+NO_LANE=$(run_gate fail "" 0 0)
+check "an unreadable lane fails rather than exempting the run" \
+  '1' "$(printf '%s\n' "$NO_LANE" | sed -n 's/^exit=//p')"
+check "and says the lane is what could not be read" \
+  '1' "$(printf '%s\n' "$NO_LANE" | grep -c 'the review lane could not be read')"
+check "and does not claim the lane mandates nothing" \
+  '0' "$(printf '%s\n' "$NO_LANE" | grep -c 'does not mandate' || true)"
+# A LANE THAT IS READ AND GENUINELY EXEMPT STILL PASSES.
+EXEMPT_LANE=$(run_gate fail A 0 0)
+check "a lane outside the mandate is still exempt" \
+  '0' "$(printf '%s\n' "$EXEMPT_LANE" | sed -n 's/^exit=//p')"
+check "and says so" \
+  '1' "$(printf '%s\n' "$EXEMPT_LANE" | grep -c 'lane A does not mandate')"
+
+# THE ESCALATION IS THE EXISTING ONE. `warn` -- the default on roughly 170
+# repositories -- annotates and goes green, so this reaches the fleet as a
+# number on the job log and nothing else until a repository opts in.
+WARNED=$(run_gate warn B 0 0)
+check "warn annotates and does not fail" \
+  '0' "$(printf '%s\n' "$WARNED" | sed -n 's/^exit=//p')"
+check "and it is a warning rather than an error" \
+  '1' "$(printf '%s\n' "$WARNED" | grep -c '^::warning::the reviewer did not look')"
+OFF=$(run_gate off B 0 0)
+check "off is a notice and does not fail" \
+  '0' "$(printf '%s\n' "$OFF" | sed -n 's/^exit=//p')"
+check "and carries neither an error nor a warning" \
+  '1' "$(printf '%s\n' "$OFF" | grep -c '^::notice::the reviewer did not look')"
+
+# BOTH SHORTFALLS ON ONE RUN. The unopened-files gate used to `exit 0` the
+# moment it passed, which would have skipped everything after it; a review
+# that failed both must report both before it exits.
+BOTH=$(run_gate fail B 2 0)
+check "a run short on both counts reports both" \
+  '2' "$(printf '%s\n' "$BOTH" | grep -c '^::error::')"
+check "and still fails exactly once" \
+  '1' "$(printf '%s\n' "$BOTH" | sed -n 's/^exit=//p')"
+check "the unopened-files shortfall alone still fails" \
+  '1' "$(printf '%s\n' "$(run_gate fail B 2 3)" | sed -n 's/^exit=//p')"
+
+# THE GATE AND THE PROMPT ARE TWO STATEMENTS OF ONE RULE and nothing at run
+# time compares them. The lane letters the adjudication step can assign, the
+# letters the gate treats as mandating a search, and the prompt paragraphs
+# that mandate one must be the same set -- so a lane added to any one of the
+# three without the other two fails here rather than silently failing or
+# silently exempting every review in that lane.
+ASSIGNED=$(sed -n 's/^ *LANE=\([A-Z]\)$/\1/p' "$WORKFLOW_FILE" | sort -u | paste -sd' ' -)
+GATED=$(sed -n 's/^ *SEARCH_LANES="\([^"]*\)"$/\1/p' "$WORKFLOW_FILE" \
+  | tr ' ' '\n' | grep . | sort -u | paste -sd' ' -)
+check "the lanes the gate covers are exactly the lanes a reviewed run is given" \
+  "$ASSIGNED" "$GATED"
+check "and there is one such list, not two" \
+  '1' "$(grep -c '^ *SEARCH_LANES=' "$WORKFLOW_FILE")"
+for LETTER in $GATED; do
+  check "the prompt mandates the tree-wide search in Lane $LETTER" \
+    '1' "$(sed -n "/^\*\*Lane $LETTER —/,/^$/p" "$PROMPT_FILE" \
+      | grep -c 'tree-wide search')"
+done
+
+# AND THE LANE REACHES THE GATE AT ALL. It is computed in one step and read
+# in another, so it only crosses through GITHUB_ENV; without this the gate
+# reads an empty lane, matches nothing, and exempts every review in silence.
+# shellcheck disable=SC2016  # a literal workflow expression under test
+check "the adjudication step publishes the lane for the gate to read" \
+  '1' "$(grep -cF 'echo "REVIEW_LANE=${LANE}" >> "$GITHUB_ENV"' "$WORKFLOW_FILE")"
+
 if [ "$FAILED" -ne 0 ]; then
   echo "review workflow tests FAILED" >&2
   exit 1
