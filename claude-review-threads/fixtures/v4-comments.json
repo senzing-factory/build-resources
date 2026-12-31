@@ -1,0 +1,10 @@
+[
+  {
+    "id": 1,
+    "html_url": "https://github.com/o/r/pull/1#issuecomment-1",
+    "user": {
+      "login": "github-actions[bot]"
+    },
+    "body": "## Claude Code Review\n\n**5 findings in the 1 of 1 file whose patch was supplied** — 1 blocker, 4 risks. 2 withheld for space.\n\nReviewed `dac2c2e` at 2026-12-31 11:20 UTC.\n\n- ❌ **BLOCKER** `a b.sh:7` — the loop never ends when `n` is 0 — guard it.\n- ⚠️ **RISK** `a b.sh` — the script is not executable; set the bit.\n- ⚠️ **RISK** `-` — the release needs a changelog entry; add one.\n- ⚠️ **RISK** `a b.sh:9` — the temporary file is never removed; remove it on exit.\n- ⚠️ **RISK** `a b.sh:12` — the return code of the copy is ignored; check it.\n\n<!-- claude-review v5 lane=B findings=5 blockers=1 findings_withheld=2 supplied=1/1 truncated=0 read=0/0 head=dac2c2e30c7cef4803f666d83989526cbed4c86d -->\n"
+  }
+]

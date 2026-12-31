@@ -1,0 +1,18 @@
+[
+  {
+    "id": 7708675193,
+    "html_url": "https://github.com/senzing-factory/build-resources/pull/402#issuecomment-7708675193",
+    "user": {
+      "login": "github-actions[bot]"
+    },
+    "body": "## Claude Code Review\n\n**1 finding in the 1 of 1 file whose patch was supplied** — 1 blocker, 0 risks.\n\nReviewed [`dac2c2e`](https://github.com/senzing-factory/build-resources/commit/dac2c2e30c7cef4803f666d83989526cbed4c86d) at 2026-12-14 17:56 UTC.\n\n- ❌ **BLOCKER** `.github/workflows/build-failure-slack-notification.yaml:63` — This workflow still pins slackapi/slack-github-action to the old v4.0.0 SHA dcb1066f776d (lines 63 and 89), while slack-failure-notification/action.yaml moves to v4.1.0. The same action now runs at two versions, and the v4.1.0 proxy fix is missing here. Bump both pins to 0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0.\n\n**Patches supplied in the prompt**\n\n```text\n1 of 1 file(s) with a patch\n```\n\n<!-- claude-review v5 lane=B findings=1 blockers=1 findings_withheld=0 supplied=1/1 truncated=0 read=0/0 head=dac2c2e30c7cef4803f666d83989526cbed4c86d -->\n"
+  },
+  {
+    "id": 7708674755,
+    "html_url": "https://github.com/senzing-factory/build-resources/pull/401#issuecomment-7708674755",
+    "user": {
+      "login": "github-actions[bot]"
+    },
+    "body": "## Claude Code Review\n\n**1 finding in the 1 of 1 file whose patch was supplied** — 1 blocker, 0 risks.\n\nReviewed [`cb9b371`](https://github.com/senzing-factory/build-resources/commit/cb9b37183e10c55e7ddd6e13a42f98414ddc9be0) at 2026-12-14 17:56 UTC.\n\n- ❌ **BLOCKER** `slack-failure-notification/action.yaml:66` — The old pin slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d (v4.0.0) survives here and at line 90, so the bump is incomplete and the repo runs two different versions of the action. Update both uses: lines to 0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0.\n\n**Patches supplied in the prompt**\n\n```text\n1 of 1 file(s) with a patch\n```\n\n<!-- claude-review v5 lane=B findings=1 blockers=1 findings_withheld=0 supplied=1/1 truncated=0 read=0/0 head=cb9b37183e10c55e7ddd6e13a42f98414ddc9be0 -->\n"
+  }
+]
