@@ -1,0 +1,121 @@
+# The Claude pull request review, plus a gate: every finding becomes a review
+# thread, and the `review-threads` job stays red until each is answered.
+#
+# This wraps claude-pull-request-review.yaml and changes nothing in it. A
+# repository opts in by calling this file instead of that one. How to call it,
+# and what to make required: claude-review-threads/README.md.
+name: Claude Pull Request Review With Threads
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: "Claude model for the review. Empty is the reviewer's own default."
+        required: false
+        type: string
+        default: ""
+      coverage_enforcement:
+        description: "Passed to the reviewer: off, warn or fail."
+        required: false
+        type: string
+        default: warn
+      review_bot_authors:
+        description: "Review pull requests opened by a bot, such as Dependabot."
+        required: false
+        type: boolean
+        default: true
+      issue_projects:
+        description: "Jira project keys a WONTFIX answer may cite, comma separated. Empty accepts any key."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  # A draft is not reviewed. It cannot merge either, and marking it ready
+  # starts the review, provided the caller lists `ready_for_review`.
+  review:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    uses: ./.github/workflows/claude-pull-request-review.yaml
+    permissions:
+      contents: read
+      pull-requests: write
+    with:
+      model: ${{ inputs.model }}
+      coverage_enforcement: ${{ inputs.coverage_enforcement }}
+      review_bot_authors: ${{ inputs.review_bot_authors }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # A SEPARATE JOB SO THAT RE-RUNNING IT IS CHEAP. Answering the last thread
+  # needs this check to run again, and re-running one job does not repeat the
+  # model call in the other.
+  #
+  # `!cancelled()` rather than the default: when the review job fails, this one
+  # has to run and say so, not be skipped. GitHub counts a skipped check as passed.
+  review-threads:
+    needs: review
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      ISSUE_PROJECTS: ${{ inputs.issue_projects }}
+      REVIEW_RESULT: ${{ needs.review.result }}
+      # In a merge queue the pull request has already passed this gate. The
+      # check still has to report there, or the queue waits for it forever.
+      GATED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    steps:
+      - name: Decide whether this event is gated
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          # `job.workflow_sha` is the commit of THIS file, so the scripts match
+          # the version the caller asked for. Read through JSON because the
+          # actionlint release super-linter ships does not know the property;
+          # the test below is what catches it ever coming back empty.
+          SCRIPTS_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request | merge_group) ;;
+            *)
+              echo "::error::call this workflow from pull_request or merge_group, not ${EVENT_NAME}"
+              exit 1
+              ;;
+          esac
+          if [ "$GATED" != true ]; then
+            echo "nothing to gate: a draft, or a merge queue entry"
+            exit 0
+          fi
+          if ! [[ "$SCRIPTS_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not tell which version of this workflow is running"
+            exit 1
+          fi
+          if [ "$REVIEW_RESULT" != success ]; then
+            echo "::error::the review job ended as '${REVIEW_RESULT}'. Re-run all jobs."
+            exit 1
+          fi
+
+      - name: Check out the gate's scripts
+        if: env.GATED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: senzing-factory/build-resources
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          persist-credentials: false
+
+      - name: Open a thread for each finding
+        if: env.GATED == 'true'
+        run: ./claude-review-threads/review_threads.sh open "$PR_NUMBER" "$HEAD_SHA"
+
+      - name: Require an answer to every thread
+        if: env.GATED == 'true'
+        run: ./claude-review-threads/review_threads.sh check "$PR_NUMBER"

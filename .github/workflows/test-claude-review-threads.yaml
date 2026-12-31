@@ -1,0 +1,29 @@
+name: test claude review threads
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+    branches: [main]
+    # `claude/**` too: the gate reads the comment those programs write.
+    paths:
+      - .github/workflows/claude-pull-request-review-threads.yaml
+      - .github/workflows/test-claude-review-threads.yaml
+      - claude-review-threads/**
+      - claude/**
+
+permissions: {}
+
+jobs:
+  claude-review-threads-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the review thread tests
+        run: ./claude-review-threads/test_review_threads.sh
