@@ -60,6 +60,12 @@ check "the newest review of a commit decides" failed "$(
     '[{id: 9, body: $b}, {id: 3, body: $a}] | map(. + {html_url: "u", user: {login: "github-actions[bot]"}})' | state
 )"
 
+echo "== comments the released v4 reviewer wrote"
+# The workflow calls the reviewer at @v4, which can be older than this checkout.
+check "every anchor and the overflow are read" "reviewed a b.sh:7|a b.sh:0|:0|a b.sh:9|a b.sh:12|:0" "$(
+  "$GATE" parse "$HERE/fixtures/v4-comments.json" "$HEAD" | jq -r '"\(.state) " + ([.findings[] | "\(.path):\(.line)"] | join("|"))'
+)"
+
 echo "== contract with the reviewer's own renderer"
 # A one-commit repository: the renderer checks each anchor against the tree.
 REPO="$WORK/repo"
@@ -109,7 +115,7 @@ threads() {
   jq -n --argjson resolved "$1" --argjson line "$2" --arg at "$3" --arg id "$4" --arg answer "$5" --arg login "${6:-github-actions}" '
     [{id: "T1", isResolved: $resolved, path: "p", line: $line, originalLine: 63, subjectType: "LINE",
       comments: {nodes: ([{author: {login: $login}, body:
-        "finding\n<!-- claude-review-thread comment=\($id) n=0 line=\($at) path=\(".github/workflows/build-failure-slack-notification.yaml" | @base64) -->"}]
+        "finding\n<!-- claude-review-thread comment=\($id) n=0 line=\($at) severity=BLOCKER path=\(".github/workflows/build-failure-slack-notification.yaml" | @base64) -->"}]
         + if $answer == "" then [] else [{author: {login: "dev"}, body: $answer}] end)}}]'
 }
 planned() { # planned <threads json>    "open" or the reason not to
@@ -126,6 +132,35 @@ check "resolved with no real answer" open "$(planned "$(threads true 63 63 5 'WO
 check "a different line" open "$(planned "$(threads false 70 63 5 '')")"
 check "a thread whose code has changed since" open "$(planned "$(threads false null 63 5 '')")"
 check "a forged origin does not hide a finding" open "$(planned "$(threads false 63 63 5 '' mallory)")"
+
+echo "== a new finding is never hidden behind an old answer"
+# at <path> <line> <severity> <message>   how the plan treats that finding when
+# one RISK was already settled at the same path and line
+at() {
+  local settled where="${1:--}"
+  [ "$2" -eq 0 ] || where="$1:$2"
+  settled=$(jq -n --arg path "$1" --argjson line "$2" '
+    [{id: "T1", isResolved: true, path: "p", line: (if $line > 0 then $line else null end), subjectType: (if $line > 0 then "LINE" else "FILE" end),
+      comments: {nodes: [{author: {login: "github-actions"}, body:
+        "⚠️ **RISK** the changelog has no entry; add one.\n<!-- claude-review-thread comment=5 n=0 line=\($line) severity=RISK path=\($path | @base64) -->"},
+        {author: {login: "dev"}, body: "FALSE-POSITIVE: not needed here"}]}}]')
+  echo "$settled" >"$WORK/settled.json"
+  comment "$BOT" "- X **$3** \`$where\` — $4"$'\n\n'"$(mark B 1)" |
+    "$GATE" plan /dev/stdin "$HEAD" "$WORK/settled.json" | jq -r '.[0].skip | if . == "" then "open" else . end'
+}
+SAME="the changelog has no entry; add one."
+check "repository-wide, same text" "answered at this place earlier" "$(at "" 0 RISK "$SAME")"
+check "repository-wide, another point" open "$(at "" 0 RISK "the licence file is gone; restore it.")"
+check "whole file, another point" open "$(at a.sh 0 RISK "the script is not executable; set the bit.")"
+check "same line, reworded" "answered at this place earlier" "$(at a.sh 7 RISK "add a changelog entry.")"
+check "same line, but now a blocker" open "$(at a.sh 7 BLOCKER "this deletes the wrong files.")"
+more() { # more <answer>    a full comment, when the last one also overflowed
+  jq -n --arg answer "$1" '[{id: "T1", isResolved: true, path: "p", line: null, subjectType: "FILE", comments: {nodes: [
+    {author: {login: "github-actions"}, body: "2 more finding(s) did not fit in the review comment. Fix or answer the ones listed, then push or re-run the review to see the rest.\n<!-- claude-review-thread comment=5 n=5 line=0 severity=RISK path= -->"},
+    {author: {login: "dev"}, body: $answer}]}}]' >"$WORK/more.json"
+  render "$SEVEN" | "$GATE" plan /dev/stdin "$HEAD" "$WORK/more.json" | jq -r '.[-1].skip | if . == "" then "open" else . end'
+}
+check "findings that did not fit, every time" open "$(more 'FALSE-POSITIVE: none of them matter')"
 
 echo "== what holds the merge"
 blocks() { "$GATE" audit /dev/stdin <<<"$1" | cut -d' ' -f1; }

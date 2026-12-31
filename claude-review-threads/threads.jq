@@ -2,7 +2,6 @@
 # The decisions behind review_threads.sh. Pure functions over JSON, so the
 # fixture suite can run every one of them without a network.
 
-# Characters GitHub's `test()`-style whitespace covers in an answer.
 def first_line: split("\n")[0];
 
 # ---- reading the reviewer's comment ---------------------------------------
@@ -72,7 +71,7 @@ def parse($head):
           ($c | withheld_for_space) as $more
           | {state: "reviewed", findings: (
               $found
-              + if $more > 0 then [{severity: "RISK", path: "", line: 0,
+              + if $more > 0 then [{severity: "RISK", path: "", line: 0, overflow: true,
                   message: "\($more) more finding(s) did not fit in the review comment. Fix or answer the ones listed, then push or re-run the review to see the rest."}]
                 else [] end
               | to_entries | map(.value + {n: .key}))}
@@ -87,8 +86,8 @@ def origin:
   .comments.nodes[0] as $c
   | if $c.author.login == "github-actions"
     then ($c.body // "" | split("\n") | last
-      | capture("^<!-- claude-review-thread comment=(?<comment>[0-9]+) n=(?<n>[0-9]+) line=(?<line>[0-9]+) path=(?<path>[A-Za-z0-9+/=]*) -->$")?
-      | {comment: (.comment | tonumber), n: (.n | tonumber), line: (.line | tonumber), path: (.path | @base64d)})
+      | capture("^<!-- claude-review-thread comment=(?<comment>[0-9]+) n=(?<n>[0-9]+) line=(?<line>[0-9]+) severity=(?<severity>BLOCKER|RISK) path=(?<path>[A-Za-z0-9+/=]*) -->$")?
+      | {comment: (.comment | tonumber), n: (.n | tonumber), line: (.line | tonumber), severity, path: (.path | @base64d)})
     else empty end;
 
 def is_answer: test("^\\s*(FIXED|FALSE-POSITIVE|WONTFIX)\\b");
@@ -113,23 +112,32 @@ def answer_problem($projects):
     else "the reply must start with 'FIXED <sha>', 'FALSE-POSITIVE: <why>' or 'WONTFIX: <why>, tracked in <issue>'"
     end;
 
-# Same place as an earlier thread. GitHub moves `line` as the file changes;
-# a thread with no line on the diff is compared by where it was raised.
-def same_place($f; $o):
-  $o.path == $f.path and ((if .subjectType == "FILE" then $o.line else .line end) == $f.line);
+# The same point as an earlier thread. At a line, the place decides, because the
+# reviewer rewords a point on every push. Everything about a whole file or the
+# whole repository shares one "place", so there the text has to match as well.
+# A blocker is never taken for an earlier risk, and "N more did not fit" stands
+# for different findings each time. GitHub moves `line` as the file changes; a
+# thread with no line on the diff is compared by where it was raised.
+def same_point($f; $o):
+  $o.path == $f.path
+  and ($f.overflow | not)
+  and ($f.severity == "RISK" or $o.severity == "BLOCKER")
+  and (if $f.line == 0
+    then $o.line == 0 and (.comments.nodes[0].body | contains($f.message))
+    else (if .subjectType == "FILE" then $o.line else .line end) == $f.line end);
 
 # plan: which findings need a new thread.
 #   - this very finding already has one (a re-run): never again
-#   - an open thread, or one answered FALSE-POSITIVE / WONTFIX, sits at the same
-#     place: the reviewer reworded a point somebody is on or has settled
-#   - a FIXED thread at the same place does not count: it is still being reported
+#   - an open thread, or one answered FALSE-POSITIVE / WONTFIX, makes the
+#     same point: somebody is on it or has settled it
+#   - a FIXED thread does not count: it is still being reported
 def plan($threads; $projects):
   .id as $id
   | .findings | map(. as $f
     | first(
         $threads[] | . as $t | origin as $o
         | if $o.comment == $id and $o.n == $f.n then "already raised by this review"
-          elif same_place($f; $o) | not then empty
+          elif same_point($f; $o) | not then empty
           elif $t.isResolved | not then "an open thread is already at this place"
           elif ($t | answer | test("^\\s*(FALSE-POSITIVE|WONTFIX)") and answer_problem($projects) == "") then "answered at this place earlier"
           else empty end

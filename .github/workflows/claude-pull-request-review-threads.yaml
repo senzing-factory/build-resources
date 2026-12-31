@@ -55,11 +55,11 @@ jobs:
   # needs this check to run again, and re-running one job does not repeat the
   # model call in the other.
   #
-  # `!cancelled()` rather than the default: when the review job fails, this one
-  # has to run and say so, not be skipped. GitHub counts a skipped check as passed.
+  # `always()`: when the review job fails or is cancelled, this one has to run and
+  # say so, not be skipped. GitHub counts a skipped check as passed.
   review-threads:
     needs: review
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -73,7 +73,8 @@ jobs:
       REVIEW_RESULT: ${{ needs.review.result }}
       # In a merge queue the pull request has already passed this gate. The
       # check still has to report there, or the queue waits for it forever.
-      GATED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+      GATED: ${{ github.event_name == 'pull_request' }}
+      DRAFT: ${{ github.event.pull_request.draft }}
     steps:
       - name: Decide whether this event is gated
         env:
@@ -92,8 +93,15 @@ jobs:
               ;;
           esac
           if [ "$GATED" != true ]; then
-            echo "nothing to gate: a draft, or a merge queue entry"
+            echo "nothing to gate: a merge queue entry"
             exit 0
+          fi
+          # RED, NOT GREEN. This job exists only once the review is over, so a
+          # draft's green check would still be the newest one on the commit
+          # while the first real review runs, and the merge would go through.
+          if [ "$DRAFT" = true ]; then
+            echo "::error::a draft is not reviewed. Mark it ready to start the review."
+            exit 1
           fi
           if ! [[ "$SCRIPTS_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::could not tell which version of this workflow is running"

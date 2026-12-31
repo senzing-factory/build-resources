@@ -130,7 +130,7 @@ open_thread() {
     + "\n\nReply with one of these, then resolve the thread. It holds the merge until then.\n"
     + "- `FIXED <sha>`\n- `FALSE-POSITIVE: <why>`\n- `WONTFIX: <why>, tracked in <issue>`\n\n"
     + "[The review this came from](\($url))\n\n"
-    + "<!-- claude-review-thread comment=\($id) n=\(.n) line=\(.line) path=\(.path | @base64) -->"
+    + "<!-- claude-review-thread comment=\($id) n=\(.n) line=\(.line) severity=\(.severity) path=\(.path | @base64) -->"
   ' <<<"$finding")
   fields=$(jq -c --arg body "$body" --arg head "$head" \
     '{body: $body, commit_id: $head, path, line, side: "RIGHT"}' <<<"$finding")
