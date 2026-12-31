@@ -1,3 +1,4 @@
+# cspell:ignore gsub tostring startswith  -- jq names
 # The decisions behind review_threads.sh. Pure functions over JSON, so the
 # fixture suite can run every one of them without a network.
 

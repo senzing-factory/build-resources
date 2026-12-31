@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cspell:ignore gsub slurpfile argjson endswith  -- jq names
 # Turn the Claude review's findings into review threads, and hold the merge
 # until every thread is answered.
 #
@@ -34,7 +35,7 @@ die() {
 }
 
 usage() {
-  sed -n '5,8p' "$0" | sed 's/^# *//' >&2
+  sed -n '6,9p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 

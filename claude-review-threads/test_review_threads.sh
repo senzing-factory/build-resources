@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cspell:ignore argjson  -- jq names
 # Tests for the rules in threads.jq, through review_threads.sh.
 #
 # fixtures/comments.json holds two real review comments from this repository's
@@ -142,7 +143,7 @@ for bad in "ok" "FIXED" "FIXED later" "FIXED abc1234later" "FALSE-POSITIVE:  " "
 done
 check "a later 'thanks' does not undo an answer" "" "$(blocks "$(threads true 63 63 5 'FIXED abc1234' |
   jq '.[0].comments.nodes += [{author: {login: "x"}, body: "thanks"}]')")"
-check "a project list refuses other keys" BAD-ANSWER "$(ISSUE_PROJECTS="GDEV, OPS" blocks "$(threads true 63 63 5 'WONTFIX: see UTF-8')")"
-check "a project list accepts its own" "" "$(ISSUE_PROJECTS="GDEV, OPS" blocks "$(threads true 63 63 5 'WONTFIX: see OPS-8')")"
+check "a project list refuses other keys" BAD-ANSWER "$(ISSUE_PROJECTS="WEB, OPS" blocks "$(threads true 63 63 5 'WONTFIX: see UTF-8')")"
+check "a project list accepts its own" "" "$(ISSUE_PROJECTS="WEB, OPS" blocks "$(threads true 63 63 5 'WONTFIX: see OPS-8')")"
 
 exit "$FAILED"
