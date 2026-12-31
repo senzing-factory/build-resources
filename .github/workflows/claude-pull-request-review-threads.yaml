@@ -40,7 +40,7 @@ jobs:
   # starts the review, provided the caller lists `ready_for_review`.
   review:
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-    uses: ./.github/workflows/claude-pull-request-review.yaml
+    uses: senzing-factory/build-resources/.github/workflows/claude-pull-request-review.yaml@v4
     permissions:
       contents: read
       pull-requests: write
